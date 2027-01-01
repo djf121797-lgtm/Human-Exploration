@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:">
+<title>Human Exploration: person from photos</title>
+<link rel="stylesheet" href="avatar/avatar.css">
+<script type="importmap">
+{ "imports": {
+  "three": "../node_modules/three/build/three.module.js",
+  "three/addons/": "../node_modules/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<aside id="side">
+  <a id="back" href="index.html">← Back to the game</a>
+  <h1>Person from photos</h1>
+  <p class="lede">Upload four photos of the same person. Everything runs on this computer; nothing is uploaded.</p>
+
+  <div id="slots"></div>
+
+  <details id="tips">
+    <summary>How to take the photos</summary>
+    <ul>
+      <li>Whole body in every photo, head to feet, standing in the same pose.</li>
+      <li>Arms held a little away from the body (an A-pose), feet slightly apart.</li>
+      <li>A plain background that contrasts with the person, or photos with a transparent background.</li>
+      <li>Camera at chest height and several metres away, zoomed in, so the views are not distorted.</li>
+      <li><b>Left side</b> is the person's left side (they face your left); <b>right side</b> is their right side.</li>
+    </ul>
+  </details>
+
+  <h3>Settings</h3>
+  <label class="row">Height <span><input id="height" type="number" min="100" max="230" value="175"> cm</span></label>
+  <label class="row">Background sensitivity <input id="thresh" type="range" min="10" max="90" value="38"></label>
+  <label class="row">Detail <select id="res"><option value="160">Draft</option><option value="240" selected>Standard</option><option value="340">High</option></select></label>
+  <label class="row">Surface smoothing <input id="smooth" type="range" min="0" max="40" value="20"></label>
+  <label class="check"><input id="consent" type="checkbox"> The person in these photos agrees to being made into a 3D model.</label>
+
+  <button id="go" class="primary" disabled>Generate model</button>
+  <p id="status" role="status"></p>
+
+  <h3>Export</h3>
+  <div class="btns">
+    <button data-ex="glb" disabled>GLB</button>
+    <button data-ex="obj" disabled>OBJ</button>
+    <button data-ex="fbx" disabled>FBX</button>
+  </div>
+  <p class="note">OBJ and FBX save the texture as a separate PNG next to the model. The model shows what the photos show: surfaces the cameras cannot see (inside the ears, under the chin, between the legs) are filled in from the nearest view.</p>
+</aside>
+
+<main id="view">
+  <canvas id="c"></canvas>
+  <div id="empty">Your model appears here. Drag to rotate, scroll to zoom, right-drag to pan.</div>
+  <div id="tools" hidden>
+    <button data-cam="front">Front</button><button data-cam="back">Back</button><button data-cam="left">Left</button><button data-cam="right">Right</button>
+    <span class="sep"></span>
+    <button id="shade">Photo colours</button><button id="wire">Wireframe</button>
+  </div>
+  <div id="stats"></div>
+</main>
+
+<script type="module" src="avatar/avatar.js"></script>
+</body>
+</html>

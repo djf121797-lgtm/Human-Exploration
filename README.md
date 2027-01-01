@@ -19,6 +19,19 @@ You can move with or against the current. The heartbeat pulses the arteries, and
 
 The body map shows a real human body built from medical 3D data. Turn the **Skin**, **Fat**, **Muscle**, **Skeleton**, **Organs** and **Passages** layers on and off to peel the body back. **X-ray** makes every layer see-through. An opaque skin or fat layer hides what's under it, so turn those off to see the muscles, bones and organs. While you ride, the layers show faintly through the walls around you.
 
+## Person from photos
+
+Open the body map and choose **Build a textured 3D model of someone from four photos**. Upload a front, back, left-side and right-side photo of the same person; the app builds a textured 3D model you can rotate, zoom and pan, regenerate with different settings, and export as GLB, OBJ or FBX.
+
+Everything runs locally, with no AI service or upload:
+
+1. Each photo is cut out from its background (transparent PNGs are used as-is).
+2. The four silhouettes are carved into a voxel volume (shape from silhouette), scaled to the height you enter.
+3. A continuous surface is extracted (surface nets) and relaxed (Taubin smoothing).
+4. Each triangle is textured from the photo that sees it most directly, skipping views where another body part is in the way.
+
+Limits of this method: it recovers the outline of the body from four directions, so concave areas (eye sockets, the gap under the chin, between closely held arms and the torso) come out filled in, and the surfaces no camera faces get the nearest photo's colours. Best results come from an A-pose, a plain contrasting background and a distant, zoomed-in camera.
+
 ## Run it
 
 ```powershell
@@ -60,6 +73,8 @@ node tools/build-body.mjs <unzipped OBJ folder> <isa_element_parts.txt>
 The passages connect the way they do in the body, and they are drawn wider than life so the capsule has room to fly.
 
 ## Layout
+
+- `src/avatar.html`, `src/avatar/`: the person-from-photos screen (reconstruction, exporters, viewer)
 
 - `main.js`: Electron window
 - `src/index.html`, `src/style.css`: HUD and body map
