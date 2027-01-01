@@ -14,6 +14,7 @@
 
 import { camera, projector } from './views.js';
 import { loadTemplate } from './template.js';
+import { labelParts } from './parts.js';
 import { distanceField, morph } from './segment.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -160,6 +161,7 @@ function laplacianSmooth(pos, adj, iters, lam) {
 const mul = (A, B) => { const C = new Array(9); for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) C[r * 3 + c] = A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c]; return C; };
 const app = (A, v) => [A[0] * v[0] + A[1] * v[1] + A[2] * v[2], A[3] * v[0] + A[4] * v[1] + A[5] * v[2], A[6] * v[0] + A[7] * v[1] + A[8] * v[2]];
 const Rz = (deg) => { const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; };
+const Ry = (deg) => { const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; };
 const Rx = (deg) => { const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; };
 const S = (k) => [k, 0, 0, 0, k, 0, 0, 0, k];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -167,7 +169,9 @@ const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
 // Bones: 0 torso/head, 1 left upper arm, 2 left forearm+hand, 3 right upper arm,
 // 4 right forearm+hand, 5 left leg, 6 right leg. Returns [R, t] with p' = R p + t.
-const NB = 7;
+// 0 torso, 1–2 left upper arm / forearm+hand, 3–4 right, 5–6 left / right thigh,
+// 7–8 left / right shin+foot, 9 head and neck
+const NB = 10;
 function transforms(J, q) {
   const out = [[S(1), [0, 0, 0]]];
   for (const [side, sg, A, F, E] of [['left', 1, q.aL, q.fL, q.eL], ['right', -1, q.aR, q.fR, q.eR]]) {
@@ -178,10 +182,16 @@ function transforms(J, q) {
     const Rf = mul(Ru, Rx(-E));
     out.push([Ru, tu], [Rf, sub(elbow, app(Rf, je))]);
   }
-  for (const [side, sg, L] of [['left', 1, q.lL], ['right', -1, q.lR]]) {
-    const jh = J[side + ' hip'], R = Rz(sg * L);
-    out.push([R, sub(jh, app(R, jh))]);
+  const shins = [];
+  for (const [side, sg, L, K] of [['left', 1, q.lL, q.kL || 0], ['right', -1, q.lR, q.kR || 0]]) {
+    const jh = J[side + ' hip'], jk = J[side + ' knee'], R = Rz(sg * L), t = sub(jh, app(R, jh));
+    out.push([R, t]);
+    const knee = add(app(R, jk), t), Rs = mul(R, Rx(K)); // knee bend: the shin swings back
+    shins.push([Rs, sub(knee, app(Rs, jk))]);
   }
+  out.push(...shins);
+  const jn = J.neck || [0, 0, 0], Rh = mul(Ry(q.hY || 0), Rx(q.hT || 0)); // head turn and nod
+  out.push([Rh, sub(jn, app(Rh, jn))]);
   return out;
 }
 function pose(rest, Wt, J, q, out, list = null) {
@@ -210,6 +220,12 @@ function pose(rest, Wt, J, q, out, list = null) {
 // connected to the arm except through the torso. Left in, they were dragged along
 // whenever an arm moved, leaving sheets of skin beside the legs and a "ghost" arm.
 function skinWeights(pos, J, H, adj) {
+  // the neck joint: on the head's axis, at the base of the skull
+  if (!J.neck) {
+    let cx = 0, cz = 0, c = 0;
+    for (let i = 0; i < pos.length; i += 3) if (pos[i + 1] > 0.9 * H) { cx += pos[i]; cz += pos[i + 2]; c++; }
+    J.neck = [cx / (c || 1), 0.845 * H, cz / (c || 1) - 0.01];
+  }
   const n = pos.length / 3, res = H / 450, W = Math.ceil(1.0 / res), Hh = Math.ceil(H / res) + 2, m = new Uint8Array(W * Hh);
   const col = (x) => Math.floor((x + 0.5) / res), row = (y) => Math.floor((H - y) / res);
   for (let i = 0; i < n; i++) { const c = col(pos[i * 3]), r = row(pos[i * 3 + 1]); if (c >= 0 && r >= 0 && c < W - 1 && r < Hh - 1) { const p = r * W + c; m[p] = m[p + 1] = m[p + W] = m[p + W + 1] = 1; } }
@@ -266,9 +282,13 @@ function skinWeights(pos, J, H, adj) {
     const ey = J[side + ' elbow'][1], fUp = smooth(ey - 0.025, ey + 0.025, y), base = side === 'left' ? 1 : 3;
     Wt[i * NB + base] = wArm * fUp; Wt[i * NB + base + 1] = wArm * (1 - fUp);
     const hip = J[side + ' hip'][1], wLeg = (1 - wArm) * (1 - smooth(hip - 0.14, hip + 0.03, y));
-    const sL = smooth(-0.012, 0.012, x);
-    Wt[i * NB + 5] = wLeg * sL; Wt[i * NB + 6] = wLeg * (1 - sL);
-    Wt[i * NB] = Math.max(0, 1 - wArm - wLeg);
+    const sL = smooth(-0.012, 0.012, x), ky = J[side + ' knee'][1], kUp = smooth(ky - 0.03, ky + 0.03, y);
+    Wt[i * NB + 5] = wLeg * sL * kUp; Wt[i * NB + 6] = wLeg * (1 - sL) * kUp;
+    Wt[i * NB + 7] = wLeg * sL * (1 - kUp); Wt[i * NB + 8] = wLeg * (1 - sL) * (1 - kUp);
+    const rest = Math.max(0, 1 - wArm - wLeg), jn = J.neck;
+    const wHead = rest * smooth(jn[1] - 0.005, jn[1] + 0.025, y) * (1 - smooth(0.13, 0.18, Math.hypot(x - jn[0], pos[i * 3 + 2] - jn[2])));
+    Wt[i * NB + 9] = wHead;
+    Wt[i * NB] = rest - wHead;
   }
   let dropped = 0; for (let i = 0; i < n; i++) if (armW[i] > 0.001 && !keep[i]) dropped++;
   skinWeights.dropped = dropped;
@@ -460,7 +480,7 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
     // there is one, otherwise the template in an A-pose (people hold their arms out
     // for these clips, and hanging arms made turned views look like better matches)
     let ref = opts.yawMesh;
-    if (!ref) { const W0 = skinWeights(rest, J, H, adjacency(T.idx, n)); ref = pose(rest, W0, J, { aL: 24, fL: 0, eL: 0, aR: 24, fR: 0, eR: 0, s: 1, lL: 4, lR: 4 }, new Float32Array(rest.length)); }
+    if (!ref) { const W0 = skinWeights(rest, J, H, adjacency(T.idx, n)); ref = pose(rest, W0, J, { aL: 24, fL: 0, eL: 0, aR: 24, fR: 0, eR: 0, s: 1, lL: 4, lR: 4, kL: 0, kR: 0, hY: 0, hT: 0 }, new Float32Array(rest.length)); }
     estimateYaws(ref, views, P, progress).forEach((yaw, i) => { views[i].cam = camera(yaw); });
   }
   const R3 = views.map((v, i) => raster(v.seg, P[i], v.cam, 300, false));
@@ -510,9 +530,9 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
     let s = 0; for (const i of poseSet) s += iou(splat(posed, R3[i], bufs[i]), R3[i].m);
     return s / poseSet.length;
   };
-  const q = { aL: 0, fL: 0, eL: 0, aR: 0, fR: 0, eR: 0, s: 1, lL: 0, lR: 0 };
-  const range = { aL: [-15, 75], fL: [-40, 40], eL: [0, 100], aR: [-15, 75], fR: [-40, 40], eR: [0, 100], s: [0.88, 1.12], lL: [-8, 25], lR: [-8, 25] };
-  const step = { aL: 6, fL: 6, eL: 20, aR: 6, fR: 6, eR: 20, s: 0.05, lL: 6, lR: 6 };
+  const q = { aL: 0, fL: 0, eL: 0, aR: 0, fR: 0, eR: 0, s: 1, lL: 0, lR: 0, kL: 0, kR: 0, hY: 0, hT: 0 };
+  const range = { aL: [-15, 75], fL: [-40, 40], eL: [0, 100], aR: [-15, 75], fR: [-40, 40], eR: [0, 100], s: [0.88, 1.12], lL: [-8, 25], lR: [-8, 25], kL: [0, 30], kR: [0, 30], hY: [0, 0], hT: [0, 0] }; // head turn: not visible in outlines, so not fitted
+  const step = { aL: 6, fL: 6, eL: 20, aR: 6, fR: 6, eR: 20, s: 0.05, lL: 6, lR: 6, kL: 6, kR: 6, hY: 8, hT: 6 };
   // coarse search first: arm raise and forward swing over a grid (coordinate descent
   // alone can stop at the starting pose when the arms hang a little out)
   let best = -1, start = { ...q };
@@ -657,7 +677,7 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
   for (let i = 0; i < pos.length; i++) Dsp[i] = pos[i] - base[i];
   const movers = [];
   for (let i = 0; i < n; i++) { let s = 0; for (let b = 1; b < NB; b++) s += Wt[i * NB + b]; if (s > 0) movers.push(i); }
-  const mv = Uint32Array.from(movers), keys = ['aL', 'fL', 'eL', 'aR', 'fR', 'eR', 'lL', 'lR'];
+  const mv = Uint32Array.from(movers), keys = ['aL', 'fL', 'eL', 'aR', 'fR', 'eR', 'lL', 'lR', 'kL', 'kR'];
   const frameMesh = (qq, out) => {
     pose(rest, Wt, J, qq, out, mv);
     for (const i of mv) { out[i * 3] += Dsp[i * 3]; out[i * 3 + 1] += Dsp[i * 3 + 1]; out[i * 3 + 2] += Dsp[i * 3 + 2]; }
@@ -694,6 +714,12 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
     const hand = Math.max(...jh.map((w) => 1 - smooth(0.02, 0.06, Math.hypot(x - w[0], y - w[1], z - w[2]) - 0.07)));
     sharp[i] = Math.max(G.zone[i] > 0 ? 1 : 0, head[i], hand);
   }
+  // the body's objects and parts
+  const label = labelParts(rest, J, H, {
+    armW: (i, s) => (s === 'left' ? Wt[i * NB + 1] + Wt[i * NB + 2] : Wt[i * NB + 3] + Wt[i * NB + 4]),
+    legW: (i, s) => (s === 'left' ? Wt[i * NB + 5] + Wt[i * NB + 7] : Wt[i * NB + 6] + Wt[i * NB + 8]),
+    headW: head, genZone: T.genital.w.map((w) => (w > 0.6 ? 1 : 0)), origZ: T.genital.origZ.map((z) => z * k), // the template's own genital vertices
+  });
   // face and genitals: painted from one front-facing frame as a whole (a patchwork of
   // frames doesn't line up, since angles are off by a few degrees and heads turn)
   const anchor = new Float32Array(n);
@@ -701,7 +727,7 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
   const poseIou6 = mean((i) => iou(fillTris(posed, T.idx, R6[i], tbuf[i]), R6[i].m));
   // prior: the posed template before shaping. Shaping follows the cut-outs (errors
   // included), so a prior built from it would confirm the cut-outs' own mistakes.
-  return { pos, idx: T.idx, normals: vertexNormals(pos, T.idx), P, views, pose: q, genital: gp, prior, sharp, anchor, overlap: { pose: poseIou6, shape: finalIou } };
+  return { pos, idx: T.idx, normals: vertexNormals(pos, T.idx), P, views, pose: q, genital: gp, prior, sharp, anchor, parts: label, overlap: { pose: poseIou6, shape: finalIou } };
 }
 
 // The posed (unshaped) body's outline in view i, at a given resolution of that image:

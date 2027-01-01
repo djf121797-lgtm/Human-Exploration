@@ -7,6 +7,7 @@ import { DEFAULT_RECT, refineCut, cutFromTrimap } from './segment.js';
 import { exportGLB, exportOBJ, exportFBX } from './export.js';
 import { extractFrames, stillBackground, motionModel, steadiness } from './video.js';
 import { camera } from './views.js';
+import { OBJECTS, PARTS, partColour } from './parts.js';
 
 const $ = (id) => document.getElementById(id);
 const LABEL = { front: 'Front', back: 'Back', left: 'Left side', right: 'Right side' };
@@ -351,9 +352,39 @@ function frameModel(view = 'front') {
 $('tools').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b || !model) return;
   if (b.dataset.cam) frameModel(b.dataset.cam);
-  if (b.id === 'shade') { b.classList.toggle('on'); model.material = b.classList.contains('on') ? shadedMat : flatMat; b.textContent = b.classList.contains('on') ? 'Shaded' : 'Photo colours'; }
-  if (b.id === 'wire') { b.classList.toggle('on'); shadedMat.wireframe = flatMat.wireframe = b.classList.contains('on'); }
+  if (b.id === 'shade') { b.classList.toggle('on'); b.textContent = b.classList.contains('on') ? 'Shaded' : 'Photo colours'; }
+  if (b.id === 'parts') b.classList.toggle('on');
+  if (b.id === 'wire') { b.classList.toggle('on'); for (const m of [shadedMat, flatMat, ...partMats]) m.wireframe = b.classList.contains('on'); }
+  applyMaterials();
 });
+
+// The model as separate objects (head, torso, arms, legs, genitals), each holding its
+// parts as their own meshes, all sharing one texture.
+const partMats = PARTS.map((_, p) => new THREE.MeshStandardMaterial({ color: new THREE.Color(...partColour(p)), roughness: 0.8 }));
+function buildModel(r) {
+  const root = new THREE.Group(); root.name = 'person';
+  const groups = OBJECTS.map((name) => { const g = new THREE.Group(); g.name = name; root.add(g); return g; });
+  const T = r.positions.length / 9, byPart = PARTS.map(() => []);
+  for (let t = 0; t < T; t++) byPart[r.parts ? r.parts[t] : 0].push(t);
+  byPart.forEach((tris, p) => {
+    if (!tris.length) return;
+    const pos = new Float32Array(tris.length * 9), nrm = new Float32Array(tris.length * 9), uv = new Float32Array(tris.length * 6);
+    tris.forEach((t, k) => { pos.set(r.positions.subarray(t * 9, t * 9 + 9), k * 9); nrm.set(r.normals.subarray(t * 9, t * 9 + 9), k * 9); uv.set(r.uvs.subarray(t * 6, t * 6 + 6), k * 6); });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    const mesh = new THREE.Mesh(geo, flatMat); mesh.name = PARTS[p].name; mesh.userData.part = p;
+    groups[PARTS[p].object].add(mesh);
+  });
+  for (const g of groups) if (!g.children.length) root.remove(g);
+  return root;
+}
+function applyMaterials() {
+  if (!model) return;
+  const parts = $('parts').classList.contains('on'), base = $('shade').classList.contains('on') ? shadedMat : flatMat;
+  model.traverse((o) => { if (o.isMesh) o.material = parts ? partMats[o.userData.part] : base; });
+}
 
 // ------------------------------------------------------------------ generate
 $('go').addEventListener('click', generate);
@@ -391,18 +422,14 @@ async function generate() {
         },
       }, status);
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(r.positions, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(r.normals, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(r.uvs, 2));
     const tex = new THREE.CanvasTexture(r.atlas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     for (const m of [shadedMat, flatMat]) { m.map?.dispose(); m.map = tex; m.needsUpdate = true; }
-    if (model) { model.geometry.dispose(); scene.remove(model); }
-    model = new THREE.Mesh(geo, $('shade').classList.contains('on') ? shadedMat : flatMat);
-    model.name = 'person';
+    if (model) { model.traverse((o) => o.geometry?.dispose()); scene.remove(model); }
+    model = buildModel(r);
     scene.add(model);
+    applyMaterials();
     result = r;
     $('tools').hidden = false; $('empty').hidden = true;
     frameModel();
@@ -422,7 +449,7 @@ document.querySelector('.btns').addEventListener('click', async (e) => {
   const name = 'person';
   status('Exporting ' + b.dataset.ex.toUpperCase() + '…');
   try {
-    if (b.dataset.ex === 'glb') await exportGLB(model, name);
+    if (b.dataset.ex === 'glb') { const was = $('parts').classList.contains('on'); if (was) { $('parts').classList.remove('on'); applyMaterials(); } await exportGLB(model, name); if (was) { $('parts').classList.add('on'); applyMaterials(); } }
     if (b.dataset.ex === 'obj') await exportOBJ(result, name);
     if (b.dataset.ex === 'fbx') await exportFBX(result, name);
     status('Saved.');
@@ -433,7 +460,7 @@ document.querySelector('.btns').addEventListener('click', async (e) => {
 window.AV = {
   load: (view, blob) => setPhoto(view, blob),
   loadVideo: (blob) => setVideo(blob), mode: (m) => document.querySelector(`[data-mode=${m}]`).click(), get vid() { return vid; },
-  generate, get result() { return result; },
+  generate, get result() { return result; }, get model() { return model; },
   agree: () => { $('consent').checked = true; refresh(); },
   edit: (view, e) => { edits[view] = { ...edits[view], ...e }; resegment(view); },
   openEditor, get segs() { return segs; }, zoomAt, get ed() { return ed; },
