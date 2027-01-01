@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:">
 <title>Human Exploration: person from photos</title>
 <link rel="stylesheet" href="avatar/avatar.css">
 <script type="importmap">
@@ -16,8 +16,13 @@
 <aside id="side">
   <a id="back" href="index.html">← Back to the game</a>
   <h1>Person from photos</h1>
-  <p class="lede">Upload four photos of the same person. Everything runs on this computer; nothing is uploaded.</p>
+  <p class="lede">Use four photos, or a video of the person turning around. Everything runs on this computer; nothing is uploaded.</p>
 
+  <div id="modes" role="tablist" aria-label="Input">
+    <button role="tab" data-mode="photos" class="on" aria-selected="true">Four photos</button><button role="tab" data-mode="video" aria-selected="false">Video</button>
+  </div>
+
+  <div id="photo-mode">
   <div id="slots"></div>
 
   <details id="tips">
@@ -31,6 +36,29 @@
       <li><b>Left side</b> is the person's left side (they face your left); <b>right side</b> is their right side.</li>
     </ul>
   </details>
+  </div>
+
+  <div id="video-mode" hidden>
+    <div class="slot vslot" id="vslot">
+      <canvas id="vcv" hidden></canvas>
+      <span class="lbl">Video</span>
+      <span class="hint" id="vhint">A slow, full turn on the spot<br>Drop a video or choose one</span>
+      <div class="acts"><button id="vpick">Choose video</button></div>
+      <input type="file" accept="video/*" id="vfile">
+    </div>
+    <div id="frames" aria-label="Frames used"></div>
+    <details id="vtips" open>
+      <summary>How to record the video</summary>
+      <ul>
+        <li>Prop the phone up (tripod, shelf, books) about 2–3 m away at waist height. Don't hold it: the camera must not move.</li>
+        <li>Whole body in frame the whole time, head to feet.</li>
+        <li><b>Start facing the camera</b>, then turn slowly on the spot through a full circle, taking 20–30 seconds.</li>
+        <li>Hold an A-pose (arms 20–30° out from your sides, feet a little apart). Turn in small shuffling steps rather than pivoting on one foot, and look at the horizon, not the phone.</li>
+        <li>Even lighting. Small wobbles are fine; frames that don't fit the others are left out automatically.</li>
+        <li>If the app can't read the file, save it as MP4 (H.264), for example with the camera's "Most compatible" setting.</li>
+      </ul>
+    </details>
+  </div>
 
   <h3>Settings</h3>
   <label class="row">Height <span><input id="height" type="number" min="100" max="230" value="175"> cm</span></label>

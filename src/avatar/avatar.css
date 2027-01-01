@@ -68,3 +68,12 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 #ed-zoom { color: var(--dim); font-size: 14px; min-width: 48px; font-variant-numeric: tabular-nums; }
 #ed-cv.panning { cursor: grabbing; }
 #ed-cv.brush { cursor: none; }
+
+/* input mode switch and video */
+#modes { display: flex; gap: 4px; margin: 4px 0 12px; padding: 3px; background: rgba(255,255,255,0.05); border-radius: 10px; }
+#modes button { flex: 1; border: 0; background: transparent; padding: 7px 8px; border-radius: 8px; color: var(--dim); }
+#modes button.on { background: rgba(255,255,255,0.12); color: inherit; font-weight: 600; }
+.vslot { aspect-ratio: 16 / 9; width: 100%; }
+#frames { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; margin: 8px 0; }
+#frames canvas { width: 100%; border-radius: 3px; display: block; background: #000; }
+#frames canvas.dropped { opacity: 0.25; outline: 1px solid #ff506e; }

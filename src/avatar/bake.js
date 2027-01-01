@@ -1,4 +1,5 @@
-// Bakes one texture for the fitted body by blending all four photos, on the GPU.
+// Bakes one texture for the fitted body by blending the photos (four photos, or up to
+// 12 video frames spread around the person), on the GPU.
 //
 // Every point of the surface takes a weighted average of the photos that see it:
 //   weight = (how directly the camera faces the surface)^6
@@ -12,18 +13,17 @@
 // gaps are padded by dilation so filtering never pulls in a neighbour's colours.
 
 import * as THREE from 'three';
-import { VIEWS, CAM } from './views.js';
 import { distanceField } from './segment.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 // A crop of the photo around the person, with the background replaced by the
 // person's own edge colours pushed outward (so edge texels stay on-colour).
-function photoCrop(S) {
+function photoCrop(S, maxW, maxH) {
   const b = S.bbox, pad = 0.03 * (b.y1 - b.y0);
   const sx0 = Math.max(0, b.x0 - pad), sy0 = Math.max(0, b.y0 - pad);
   const sw = Math.min(S.w, b.x1 + pad) - sx0, sh = Math.min(S.h, b.y1 + pad) - sy0; // in mask pixels
-  const sc = Math.min(1, 2048 / (sh / S.k)), dw = Math.round((sw / S.k) * sc), dh = Math.round((sh / S.k) * sc);
+  const sc = Math.min(1, maxH / (sh / S.k), maxW / (sw / S.k)), dw = Math.round((sw / S.k) * sc), dh = Math.round((sh / S.k) * sc);
   const m = new OffscreenCanvas(S.w, S.h), mg = m.getContext('2d'), md = new ImageData(S.w, S.h);
   for (let p = 0; p < S.mask.length; p++) md.data[p * 4 + 3] = S.mask[p] ? 255 : 0;
   mg.putImageData(md, 0, 0);
@@ -49,37 +49,41 @@ function meanColour(S) {
   return n ? m.map((v) => v / n) : [128, 128, 128];
 }
 
+// A = (centre column, metres per pixel, foot row, -), B = (-, width, height, edge width)
 const depthVS = `
-uniform vec4 A; uniform vec4 B; uniform vec3 dir; varying float vd;
+uniform vec4 A; uniform vec4 B; uniform vec3 U; uniform vec3 dir; varying float vd;
 void main() {
-  vec3 p = position; float a = A.w < 0.5 ? p.x : p.z;
-  float u = A.x + B.x * a / A.y, w = A.z - p.y / A.y;
+  vec3 p = position;
+  float u = A.x + dot(p, U) / A.y, w = A.z - p.y / A.y;
   vd = dot(p, dir);
   gl_Position = vec4(u / B.y * 2.0 - 1.0, 1.0 - w / B.z * 2.0, -vd * 0.4, 1.0);
 }`;
 const depthFS = `varying float vd; void main() { gl_FragColor = vec4(vd, 0.0, 0.0, 1.0); }`;
 
-function bakeFS() {
+// Per view: a depth map (visibility) packed with the distance inside the cut-out, one
+// texture; all the photos share one atlas. That keeps a 12-view bake within the
+// texture units every GPU has.
+function bakeFS(NV) {
   let body = '';
-  for (let i = 0; i < 4; i++) body += `
+  for (let i = 0; i < NV; i++) body += `
   {
     vec4 A = vA[${i}]; vec4 B = vB[${i}];
-    float a = A.w < 0.5 ? vP.x : vP.z;
-    float u = A.x + B.x * a / A.y, w = A.z - vP.y / A.y;
-    float depth = texture2D(dp${i}, vec2(u / B.y, 1.0 - w / B.z)).r;
+    float u = A.x + dot(vP, vU[${i}]) / A.y, w = A.z - vP.y / A.y;
+    vec2 dv = texture2D(dv${i}, vec2(u / B.y, 1.0 - w / B.z)).rg;
     float nd = dot(n, vDir[${i}]);
-    float vis = step(depth - 0.012, dot(vP, vDir[${i}]));
-    float inside = texture2D(sd${i}, vec2(u / B.y, w / B.z)).r;
-    float edge = smoothstep(0.5, B.w, inside);
-    vec3 col = texture2D(ph${i}, vec2((u - vCrop[${i}].x) / vCrop[${i}].z, (w - vCrop[${i}].y) / vCrop[${i}].w)).rgb * vGain[${i}];
+    float vis = step(dv.r - 0.012, dot(vP, vDir[${i}]));
+    float edge = smoothstep(0.5, B.w, dv.g);
+    vec2 rel = vec2((u - vCrop[${i}].x) / vCrop[${i}].z, (w - vCrop[${i}].y) / vCrop[${i}].w);
+    vec3 col = texture2D(atlas, vCell[${i}].xy + clamp(rel, 0.0, 1.0) * vCell[${i}].zw).rgb * vGain[${i}];
     float wt = pow(max(nd, 0.0), 6.0) * vis * edge;
     acc += col * wt; wsum += wt;
     float fb = max(nd, 0.0) * (0.2 + 0.8 * vis) * (0.05 + 0.95 * edge); // fallback: still avoid cut-out edges
     if (fb > bestW) { bestW = fb; best = col; }
   }`;
+  const samplers = Array.from({ length: NV }, (_, i) => 'dv' + i).join(', ');
   return `
-uniform sampler2D ph0, ph1, ph2, ph3, dp0, dp1, dp2, dp3, sd0, sd1, sd2, sd3;
-uniform vec4 vA[4]; uniform vec4 vB[4]; uniform vec3 vDir[4]; uniform vec4 vCrop[4]; uniform vec3 vGain[4];
+uniform sampler2D atlas, ${samplers};
+uniform vec4 vA[${NV}]; uniform vec4 vB[${NV}]; uniform vec3 vU[${NV}]; uniform vec3 vDir[${NV}]; uniform vec4 vCrop[${NV}]; uniform vec4 vCell[${NV}]; uniform vec3 vGain[${NV}];
 varying vec3 vP; varying vec3 vN;
 void main() {
   vec3 n = normalize(vN), acc = vec3(0.0), best = vec3(0.5); float wsum = 0.0, bestW = -1.0;
@@ -102,8 +106,23 @@ void main() {
   gl_FragColor = c.a > 0.5 ? c : grown;
 }`;
 
-export async function bake(fit, segs, renderer, size = 4096) {
-  const { pos, idx, normals, P } = fit, T = idx.length / 3;
+// Up to 12 of the fitted views, spread around the person, preferring frames that fit well.
+function pickViews(fit, max = 12) {
+  const live = fit.views.map((v, i) => i).filter((i) => !fit.views[i].dropped);
+  if (live.length <= max) return live;
+  const wrap = (d) => ((((d + 180) % 360) + 360) % 360) - 180, out = new Set();
+  for (let k = 0; k < max; k++) {
+    const target = (k * 360) / max;
+    let bi = -1, bs = -Infinity;
+    for (const i of live) { const d = Math.abs(wrap(fit.views[i].cam.yaw - target)); const s = (fit.views[i].fit ?? 1) - d / 60; if (d < 360 / max && s > bs) { bs = s; bi = i; } }
+    if (bi >= 0) out.add(bi);
+  }
+  return [...out];
+}
+
+export async function bake(fit, renderer, size = 4096) {
+  const { pos, idx, normals } = fit, T = idx.length / 3;
+  const use = pickViews(fit), NV = use.length;
 
   // Non-indexed geometry with a small UV cell per triangle pair. Triangles are ordered
   // along a 3D Morton curve and cells along a 2D one, so triangles close together on
@@ -141,45 +160,56 @@ export async function bake(fit, segs, renderer, size = 4096) {
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 
   // per-view inputs
-  const means = VIEWS.map((v) => meanColour(segs[v]));
-  const overall = [0, 1, 2].map((ch) => means.reduce((s, m) => s + m[ch], 0) / 4);
+  const segOf = (i) => fit.views[i].seg;
+  const means = use.map((i) => meanColour(segOf(i)));
+  const overall = [0, 1, 2].map((ch) => means.reduce((s, m) => s + m[ch], 0) / NV);
   const gains = means.map((m) => new THREE.Vector3(...m.map((v, ch) => Math.min(1.25, Math.max(0.8, overall[ch] / Math.max(1, v))))));
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
   const prevTarget = renderer.getRenderTarget(), prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
   const disposables = [geo];
-  const uni = { vA: { value: [] }, vB: { value: [] }, vDir: { value: [] }, vCrop: { value: [] }, vGain: { value: gains } };
-  for (const [i, v] of VIEWS.entries()) {
-    const S = segs[v], Pv = P[v], C = CAM[v];
-    const A = new THREE.Vector4(Pv.uc, Pv.s, Pv.foot, C.axis === 0 ? 0 : 1), B = new THREE.Vector4(C.sign, S.w, S.h, 8 * (S.h / 1200));
-    uni.vA.value.push(A); uni.vB.value.push(B); uni.vDir.value.push(new THREE.Vector3(...C.dir));
-    // depth map
+  const uni = { vA: { value: [] }, vB: { value: [] }, vU: { value: [] }, vDir: { value: [] }, vCrop: { value: [] }, vCell: { value: [] }, vGain: { value: gains } };
+  // photo atlas: 2×2 cells for four photos, 4×3 for up to 12 frames
+  const AS = 4096, cols = NV <= 4 ? 2 : 4, rows = NV <= 4 ? 2 : 3, cw = Math.floor(AS / cols), ch = Math.floor(AS / rows);
+  const atlas = new OffscreenCanvas(AS, AS), atg = atlas.getContext('2d');
+  atg.fillStyle = '#808080'; atg.fillRect(0, 0, AS, AS);
+  for (const [j, i] of use.entries()) {
+    const S = segOf(i), Pv = fit.P[i], C = fit.views[i].cam;
+    const A = new THREE.Vector4(Pv.uc, Pv.s, Pv.foot, 0), B = new THREE.Vector4(0, S.w, S.h, 8 * (S.h / 1200));
+    const U = new THREE.Vector3(...C.u), D = new THREE.Vector3(...C.dir);
+    uni.vA.value.push(A); uni.vB.value.push(B); uni.vU.value.push(U); uni.vDir.value.push(D);
+    // depth map at half size, read back and packed with the distance inside the cut-out
     const dw = Math.round(S.w / 2), dh = Math.round(S.h / 2);
     const rt = new THREE.WebGLRenderTarget(dw, dh, { type: THREE.FloatType, depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-    const dm = new THREE.ShaderMaterial({ vertexShader: depthVS, fragmentShader: depthFS, side: THREE.DoubleSide, uniforms: { A: { value: A }, B: { value: B }, dir: { value: new THREE.Vector3(...C.dir) } } });
+    const dm = new THREE.ShaderMaterial({ vertexShader: depthVS, fragmentShader: depthFS, side: THREE.DoubleSide, uniforms: { A: { value: A }, B: { value: B }, U: { value: U }, dir: { value: D } } });
     const sc = new THREE.Scene(), mesh = new THREE.Mesh(geo, dm); mesh.frustumCulled = false; sc.add(mesh);
     renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear(true, true, true);
     renderer.render(sc, cam);
-    uni['dp' + i] = { value: rt.texture };
-    disposables.push(rt, dm);
-    // distance inside the cut-out, for the edge weight
-    const f = distanceField(S.mask, S.w, S.h), inside = new Float32Array(S.w * S.h);
-    for (let k = 0; k < inside.length; k++) inside[k] = Math.max(0, -f[k]);
-    const st = new THREE.DataTexture(inside, S.w, S.h, THREE.RedFormat, THREE.FloatType);
-    st.minFilter = st.magFilter = THREE.NearestFilter; st.needsUpdate = true;
-    uni['sd' + i] = { value: st };
-    // photo
-    const { canvas, crop } = photoCrop(S);
-    const pt = new THREE.CanvasTexture(canvas); pt.flipY = false; pt.minFilter = THREE.LinearFilter; pt.generateMipmaps = false;
-    uni['ph' + i] = { value: pt };
+    const px = new Float32Array(dw * dh * 4);
+    renderer.readRenderTargetPixels(rt, 0, 0, dw, dh, px);
+    rt.dispose(); dm.dispose();
+    const f = distanceField(S.mask, S.w, S.h), rg = new Float32Array(dw * dh * 2);
+    for (let r = 0; r < dh; r++) { // GL rows run bottom-up
+      const sy = Math.min(S.h - 1, (dh - 1 - r) * 2);
+      for (let x = 0; x < dw; x++) { rg[(r * dw + x) * 2] = px[(r * dw + x) * 4]; rg[(r * dw + x) * 2 + 1] = Math.max(0, -f[sy * S.w + Math.min(S.w - 1, x * 2)]); }
+    }
+    const dt = new THREE.DataTexture(rg, dw, dh, THREE.RGFormat, THREE.FloatType);
+    dt.minFilter = dt.magFilter = THREE.NearestFilter; dt.needsUpdate = true;
+    uni['dv' + j] = { value: dt };
+    disposables.push(dt);
+    // photo into its atlas cell
+    const { canvas, crop } = photoCrop(S, cw - 4, ch - 4), ox = (j % cols) * cw + 2, oy = Math.floor(j / cols) * ch + 2;
+    atg.drawImage(canvas, ox, oy);
     uni.vCrop.value.push(new THREE.Vector4(...crop));
-    disposables.push(st, pt);
+    uni.vCell.value.push(new THREE.Vector4(ox / AS, oy / AS, canvas.width / AS, canvas.height / AS));
     await tick();
   }
+  const at = new THREE.CanvasTexture(atlas); at.flipY = false; at.minFilter = THREE.LinearFilter; at.generateMipmaps = false;
+  uni.atlas = { value: at }; disposables.push(at);
 
   // bake into UV space, then pad the gaps between cells
   const opts = { type: THREE.UnsignedByteType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
   let a = new THREE.WebGLRenderTarget(size, size, opts), b = new THREE.WebGLRenderTarget(size, size, opts);
-  const bm = new THREE.ShaderMaterial({ vertexShader: bakeVS, fragmentShader: bakeFS(), uniforms: uni, side: THREE.DoubleSide });
+  const bm = new THREE.ShaderMaterial({ vertexShader: bakeVS, fragmentShader: bakeFS(NV), uniforms: uni, side: THREE.DoubleSide });
   const bs = new THREE.Scene(), bmesh = new THREE.Mesh(geo, bm); bmesh.frustumCulled = false; bs.add(bmesh);
   renderer.setRenderTarget(a); renderer.setClearColor(0x000000, 0); renderer.clear(true, false, false);
   renderer.render(bs, cam);
@@ -198,10 +228,10 @@ export async function bake(fit, segs, renderer, size = 4096) {
 
   // GL rows run bottom-up; the atlas canvas is top-down with v = 1 - row / size,
   // which matches uv as laid out above.
-  const atlas = new OffscreenCanvas(size, size), ag = atlas.getContext('2d'), img = ag.createImageData(size, size);
+  const out = new OffscreenCanvas(size, size), ag = out.getContext('2d'), img = ag.createImageData(size, size);
   const rowBytes = size * 4;
   for (let r = 0; r < size; r++) img.data.set(buf.subarray(r * rowBytes, (r + 1) * rowBytes), (size - 1 - r) * rowBytes);
   for (let k = 3; k < img.data.length; k += 4) if (!img.data[k]) { img.data[k - 3] = overall[0]; img.data[k - 2] = overall[1]; img.data[k - 1] = overall[2]; img.data[k] = 255; }
   ag.putImageData(img, 0, 0);
-  return { positions, normals: nrm, uvs, atlas };
+  return { positions, normals: nrm, uvs, atlas: out, views: use.length };
 }

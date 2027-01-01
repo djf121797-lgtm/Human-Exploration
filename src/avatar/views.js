@@ -1,18 +1,25 @@
-// The four photo views and how a body point maps to a photo's pixels.
+// The camera views (four photos, or many video frames) and how a body point maps to
+// an image's pixels.
 //
 // Frame: metres, +y up (feet at 0), +z = the person's front, +x = the person's left.
 // Photo conventions: "left" is a photo of the person's LEFT side (they face your
 // left); "right" is a photo of their RIGHT side (they face your right).
-// Photos are treated as orthographic (a distant camera), each scaled so the person's
+// Images are treated as orthographic (a distant camera), each scaled so the person's
 // outline spans the height entered, and centred on the outline's centre of mass.
 
 export const VIEWS = ['front', 'back', 'left', 'right'];
-export const CAM = {
-  front: { dir: [0, 0, 1], axis: 0, sign: 1 },  // image u → +x
-  back: { dir: [0, 0, -1], axis: 0, sign: -1 }, // u → -x
-  left: { dir: [1, 0, 0], axis: 2, sign: -1 },  // u → -z
-  right: { dir: [-1, 0, 0], axis: 2, sign: 1 }, // u → +z
-};
+// yaw: where the camera stands, in degrees around the person, counter-clockwise seen
+// from above starting in front (90 = at their left side).
+export const YAW = { front: 0, left: 90, back: 180, right: 270 };
+// dir: from the person toward the camera; u: the body direction that runs left to
+// right across the image.
+export function camera(yaw) {
+  const a = (yaw * Math.PI) / 180, s = Math.sin(a), c = Math.cos(a);
+  return { yaw, dir: [s, 0, c], u: [c, 0, -s] };
+}
+export const CAM = Object.fromEntries(VIEWS.map((v) => [v, camera(YAW[v])]));
+// the four photos as a list of views, the form the fitting and baking take
+export const photoViews = (segs) => VIEWS.map((v) => ({ key: v, seg: segs[v], cam: CAM[v] }));
 
 // Robust to stray specks left in a cut-out: the horizontal centre is the outline's
 // centre of mass, and its top and bottom are the rows where 0.05% / 99.95% of its
@@ -29,7 +36,6 @@ export function projector(seg, height) {
 }
 
 // Body point → pixel (u, v) in the segmentation's pixel grid.
-export function toPixel(view, P, p) {
-  const c = CAM[view];
-  return [P.uc + (c.sign * p[c.axis]) / P.s, P.foot - p[1] / P.s];
+export function toPixel(cam, P, p) {
+  return [P.uc + (cam.u[0] * p[0] + cam.u[2] * p[2]) / P.s, P.foot - p[1] / P.s];
 }

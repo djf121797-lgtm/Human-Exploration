@@ -1,9 +1,12 @@
-// Person-from-photos screen: four photo slots, local reconstruction, 3D preview, export.
+// Person-from-photos screen: four photo slots or a video, local reconstruction, 3D
+// preview, export.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { VIEWS, segment, reconstruct } from './reconstruct.js';
+import { VIEWS, photoViews, segment, reconstruct } from './reconstruct.js';
 import { DEFAULT_RECT, refineCut } from './segment.js';
 import { exportGLB, exportOBJ, exportFBX } from './export.js';
+import { extractFrames, stillBackground } from './video.js';
+import { camera } from './views.js';
 
 const $ = (id) => document.getElementById(id);
 const LABEL = { front: 'Front', back: 'Back', left: 'Left side', right: 'Right side' };
@@ -76,6 +79,64 @@ $('slots').addEventListener('click', (e) => {
   if (b.dataset.mask) openEditor(b.dataset.mask);
 });
 $('consent').addEventListener('change', refresh);
+
+// ------------------------------------------------------------------ input mode, video
+let mode = 'photos';
+const vid = { frames: [], segs: [], cuts: [], still: null, busy: false, name: '' };
+const VW = { workH: 450, paintH: 900 }; // cut-out sizes for video frames
+$('modes').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-mode]'); if (!b || vid.busy) return;
+  mode = b.dataset.mode;
+  for (const x of document.querySelectorAll('[data-mode]')) { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); }
+  $('photo-mode').hidden = mode !== 'photos'; $('video-mode').hidden = mode !== 'video';
+  refresh();
+});
+const vslot = $('vslot');
+$('vpick').addEventListener('click', () => $('vfile').click());
+$('vfile').addEventListener('change', () => { const f = $('vfile').files[0]; if (f) setVideo(f); $('vfile').value = ''; });
+vslot.addEventListener('dragover', (e) => { e.preventDefault(); vslot.classList.add('drag'); });
+vslot.addEventListener('dragleave', () => vslot.classList.remove('drag'));
+vslot.addEventListener('drop', (e) => { e.preventDefault(); vslot.classList.remove('drag'); const f = e.dataTransfer.files[0]; if (f) setVideo(f); });
+
+async function setVideo(blob) {
+  if (vid.busy) return;
+  vid.busy = true; refresh();
+  try {
+    const frames = await extractFrames(blob, { progress: status });
+    const segsV = [], cutsV = [];
+    for (let i = 0; i < frames.length; i++) {
+      status(`Cutting out frame ${i + 1} of ${frames.length}…`); await new Promise((r) => setTimeout(r, 0));
+      cutsV[i] = {};
+      try { segsV[i] = segment(frames[i].bitmap, { rect: { ...DEFAULT_RECT }, ...VW, cache: cutsV[i] }); } catch { segsV[i] = null; }
+    }
+    const found = segsV.filter(Boolean).length;
+    if (found < 12) throw new Error(`A person was found in only ${found} of ${frames.length} frames. Check that the whole body is in view.`);
+    for (const f of vid.frames) f.bitmap.close?.();
+    Object.assign(vid, { frames, segs: segsV, cuts: cutsV, still: stillBackground(frames, segsV.filter(Boolean)) });
+    drawVideo();
+    $('vpick').textContent = 'Replace';
+    $('vhint').hidden = true;
+    status(`${frames.length} frames ready (a person found in ${found}).`);
+  } catch (e) { console.error(e); status(e.message, true); }
+  vid.busy = false; refresh();
+}
+function drawVideo(views = null) {
+  const f0 = vid.frames[0].bitmap, cv = $('vcv'), k = Math.min(1, 480 / f0.height);
+  cv.hidden = false; cv.width = Math.round(f0.width * k); cv.height = Math.round(f0.height * k);
+  cv.getContext('2d').drawImage(f0, 0, 0, cv.width, cv.height);
+  const strip = $('frames'); strip.innerHTML = '';
+  vid.frames.forEach((f, i) => {
+    const c = document.createElement('canvas'), S = vid.segs[i], s = Math.min(1, 96 / f.bitmap.height);
+    c.width = Math.round(f.bitmap.width * s); c.height = Math.round(f.bitmap.height * s);
+    const g = c.getContext('2d'); g.drawImage(f.bitmap, 0, 0, c.width, c.height);
+    if (S) g.drawImage(tint(S), 0, 0, c.width, c.height);
+    const v = views?.find((x) => x.key === 'frame' + i);
+    const off = !S || (views && (!v || v.dropped));
+    c.classList.toggle('dropped', off);
+    c.title = `Frame ${i + 1}` + (v ? ` · facing ${Math.round(v.cam.yaw)}°` : '') + (off ? ' · not used' : '');
+    strip.appendChild(c);
+  });
+}
 
 // ------------------------------------------------------------------ cut-out editor
 const ed = { view: null, tool: 'box', drag: null, pan: null, hover: null, space: false, zoom: 1, px: 0, py: 0, lastFocus: null };
@@ -229,7 +290,8 @@ document.addEventListener('keyup', (e) => { if (e.key === ' ' && ed.view) { e.pr
 $('ed-size').addEventListener('input', drawEditor);
 
 function refresh() {
-  const ready = VIEWS.every((v) => segs[v]) && $('consent').checked;
+  const inputs = mode === 'photos' ? VIEWS.every((v) => segs[v]) : vid.segs.filter(Boolean).length >= 12 && !vid.busy;
+  const ready = inputs && $('consent').checked;
   $('go').disabled = !ready;
   $('go').textContent = result ? 'Regenerate model' : 'Generate model';
   for (const b of document.querySelectorAll('[data-ex]')) b.disabled = !result;
@@ -282,18 +344,36 @@ async function generate() {
   $('go').disabled = true;
   try {
     const t0 = performance.now();
-    const r = await reconstruct(segs, {
-      height: +$('height').value / 100,
-      renderer,
-      // refine each automatic cut-out with the fitted body as a shape prior; brush strokes stay on top
-      refine: async (view, priorAt) => {
-        const auto = refineCut(photos[view], priorAt);
-        if (!auto) return null;
-        cuts[view].auto = auto;
-        resegment(view);
-        return segs[view];
-      },
-    }, status);
+    const height = +$('height').value / 100;
+    let r;
+    if (mode === 'video') {
+      const idx = vid.segs.map((S, i) => (S ? i : -1)).filter((i) => i >= 0);
+      r = await reconstruct(idx.map((i) => ({ key: 'frame' + i, seg: vid.segs[i], cam: camera(0) })), {
+        height, renderer, video: true,
+        // refine with the fitted body and the still camera's view of the room
+        refine: async (j, priorAt) => {
+          const i = idx[j], img = vid.frames[i].bitmap;
+          const auto = refineCut(img, priorAt, { ...VW, extraBg: (w, h) => vid.still(idx.indexOf(i), w, h) });
+          if (!auto) return null;
+          vid.cuts[i].auto = auto;
+          vid.segs[i] = segment(img, { rect: { ...DEFAULT_RECT }, ...VW, cache: vid.cuts[i] });
+          return vid.segs[i];
+        },
+      }, status);
+      drawVideo(r.views);
+    } else {
+      r = await reconstruct(photoViews(segs), {
+        height, renderer,
+        // refine each automatic cut-out with the fitted body as a shape prior; brush strokes stay on top
+        refine: async (i, priorAt) => {
+          const view = VIEWS[i], auto = refineCut(photos[view], priorAt);
+          if (!auto) return null;
+          cuts[view].auto = auto;
+          resegment(view);
+          return segs[view];
+        },
+      }, status);
+    }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(r.positions, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(r.normals, 3));
@@ -309,8 +389,9 @@ async function generate() {
     result = r;
     $('tools').hidden = false; $('empty').hidden = true;
     frameModel();
-    $('stats').textContent = `${r.stats.triangles.toLocaleString()} triangles · texture ${r.atlas.width}×${r.atlas.height} · outline match ${(r.stats.overlap.shape * 100).toFixed(0)}%`;
-    status(`Done in ${((performance.now() - t0) / 1000).toFixed(1)} s. Not right? Adjust the settings or replace a photo, then regenerate.`);
+    const fr = r.stats.frames ? ` · ${r.stats.frames.used} of ${r.stats.frames.total} frames used` : '';
+    $('stats').textContent = `${r.stats.triangles.toLocaleString()} triangles · texture ${r.atlas.width}×${r.atlas.height} · outline match ${(r.stats.overlap.shape * 100).toFixed(0)}%${fr}`;
+    status(`Done in ${((performance.now() - t0) / 1000).toFixed(1)} s. Not right? Check the height, or replace a ${mode === 'video' ? 'video' : 'photo'}, then regenerate.`);
   } catch (e) {
     console.error(e);
     status(e.message, true);
@@ -334,6 +415,7 @@ document.querySelector('.btns').addEventListener('click', async (e) => {
 // Dev/test hook: load photo blobs and generate.
 window.AV = {
   load: (view, blob) => setPhoto(view, blob),
+  loadVideo: (blob) => setVideo(blob), mode: (m) => document.querySelector(`[data-mode=${m}]`).click(), get vid() { return vid; },
   generate, get result() { return result; },
   agree: () => { $('consent').checked = true; refresh(); },
   edit: (view, e) => { edits[view] = { ...edits[view], ...e }; resegment(view); },

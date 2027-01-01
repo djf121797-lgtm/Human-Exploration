@@ -57,8 +57,9 @@ function upscale(a, img, paintH) {
 // well inside the outline is certainly person, well outside it is certainly
 // background, and only the band along it is decided by colour. Returns a new
 // automatic result at paint resolution (brush strokes still go on top), or null for
-// photos with real transparency.
-export function refineCut(img, priorAt, { workH = 600, paintH = 1200 } = {}) {
+// photos with real transparency. extraBg(w, h), if given, marks more pixels as
+// certainly background (used for video, where the still camera shows the room).
+export function refineCut(img, priorAt, { workH = 600, paintH = 1200, extraBg = null } = {}) {
   const k = Math.min(1, workH / img.height);
   const w = Math.max(8, Math.round(img.width * k)), h = Math.max(8, Math.round(img.height * k));
   const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
@@ -76,6 +77,7 @@ export function refineCut(img, priorAt, { workH = 600, paintH = 1200 } = {}) {
   // more a pixel leans to background (and inside, to person); clear colours still win.
   const bias = new Float32Array(N);
   for (let p = 0; p < N; p++) { T[p] = f[p] > rOut ? 0 : f[p] < -rIn ? 1 : 2; bias[p] = 3 * Math.max(-1, Math.min(1, f[p] / rOut)); }
+  if (extraBg) { const xb = extraBg(w, h); for (let p = 0; p < N; p++) if (xb[p] && T[p] === 2) T[p] = 0; }
   let m = grabcut(d, w, h, null, T, true, bias, 12);
   m = morph(morph(m, w, h, 0), w, h, 1);
   m = largestBlob(m, w, h);
