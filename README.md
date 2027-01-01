@@ -25,8 +25,8 @@ Open the body map and choose **Build a textured 3D model of someone from four ph
 
 Everything runs locally, with no AI service or upload:
 
-1. Each photo is cut out from its background, which can be an ordinary room: colour models for the person and the background are fitted and refined with edge-aware smoothing (GrabCut-style). **Edit cut-out** opens an editor where you draw a box around the person and brush corrections (keep / remove), with undo. Transparent PNGs are used as-is.
-2. The four silhouettes are carved into a voxel volume (shape from silhouette), scaled to the height you enter.
+1. Each photo is cut out from its background, which can be an ordinary room: colour models for the person and the background are fitted and refined with edge-aware smoothing (GrabCut-style). **Edit cut-out** opens an editor: the box drives the automatic cut-out, and the keep / remove brushes paint exactly where you brush and nowhere else, with undo. Transparent PNGs are used as-is.
+2. The four silhouettes are combined slice by slice into a voxel volume, scaled to the height you enter. Rather than a plain visual hull (whose slices are rectangles, which turns arms into slabs as deep as the chest), each piece of a slice becomes a rounded cross-section: the torso takes its depth from the side photos, limbs get a depth about equal to their width. Disagreements between the front and back (or left and right) cut-outs are resolved so a part that one cut-out lost, or a shadow it missed, doesn't cut the body apart.
 3. A continuous surface is extracted (surface nets) and relaxed (Taubin smoothing).
 4. Each triangle is textured from the photo that sees it most directly, skipping views where another body part is in the way.
 

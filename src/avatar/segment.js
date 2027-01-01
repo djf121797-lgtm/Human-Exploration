@@ -7,14 +7,29 @@
 // The fit and the labelling alternate a few times.
 //
 // Guidance, all in fractions of the image size:
-//   rect    {x0,y0,x1,y1}: everything outside is background for certain.
-//   strokes [{mode:'keep'|'remove', r, pts:[[x,y],...]}]: brushed corrections, certain.
+//   rect    {x0,y0,x1,y1}: everything outside is background for certain. Changing it
+//           re-runs the automatic cut-out.
+//   strokes [{mode:'keep'|'remove', r, pts:[[x,y],...]}]: paint applied on top of the
+//           automatic result, exactly where brushed and nowhere else (the automatic
+//           cut-out is cached per box, so brushing never re-runs it).
 // Photos with real transparency skip all this and use their alpha channel.
 
 export const DEFAULT_RECT = { x0: 0.08, y0: 0.005, x1: 0.92, y1: 0.995 };
 const K = 5;
 
-export function segment(img, { rect = DEFAULT_RECT, strokes = [], workH = 480 } = {}) {
+export function segment(img, { rect = DEFAULT_RECT, strokes = [], workH = 600, cache = {} } = {}) {
+  const key = JSON.stringify(rect) + workH;
+  if (cache.img !== img || cache.key !== key) Object.assign(cache, { img, key, auto: autoCut(img, rect, workH) });
+  const { w, h, k } = cache.auto, m = cache.auto.mask.slice(), N = w * h;
+  const T = paint(w, h, strokes);
+  for (let p = 0; p < N; p++) if (T[p] === 1) m[p] = 1; else if (T[p] === 3) m[p] = 0;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (m[y * w + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) throw new Error('No person found. Open "Edit cut-out" and draw a box around the person.');
+  return { mask: m, w, h, k, img, bbox: { x0, y0, x1, y1 }, rect, strokes };
+}
+
+function autoCut(img, rect, workH) {
   const k = Math.min(1, workH / img.height);
   const w = Math.max(8, Math.round(img.width * k)), h = Math.max(8, Math.round(img.height * k));
   const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
@@ -28,25 +43,24 @@ export function segment(img, { rect = DEFAULT_RECT, strokes = [], workH = 480 } 
     m = new Uint8Array(N);
     for (let p = 0; p < N; p++) m[p] = d[p * 4 + 3] > 127 ? 1 : 0;
   } else {
-    m = grabcut(d, w, h, rect, strokes);
+    m = grabcut(d, w, h, rect);
   }
   m = morph(morph(m, w, h, 0), w, h, 1); // open: drop speckles
   m = largestBlob(m, w, h);
   m = fillHoles(m, w, h);
-  // brushed pixels are final, even after the clean-up
-  const T = trimap(w, h, rect, strokes);
-  for (let p = 0; p < N; p++) if (T[p] === 1) m[p] = 1; else if (T[p] === 3) m[p] = 0;
-  let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (m[y * w + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-  if (x1 < 0) throw new Error('No person found. Open "Edit cut-out" and draw a box around the person.');
-  return { mask: m, w, h, k, img, bbox: { x0, y0, x1, y1 }, rect, strokes };
+  return { mask: m, w, h, k };
 }
 
-// 0 = background (outside the box), 1 = person (keep stroke), 2 = unknown, 3 = background (remove stroke)
-function trimap(w, h, rect, strokes) {
+// 0 = background (outside the box), 2 = unknown (inside it)
+function trimap(w, h, rect) {
   const T = new Uint8Array(w * h);
   const X0 = Math.floor(rect.x0 * w), X1 = Math.ceil(rect.x1 * w), Y0 = Math.floor(rect.y0 * h), Y1 = Math.ceil(rect.y1 * h);
   for (let y = Math.max(0, Y0); y < Math.min(h, Y1); y++) T.fill(2, y * w + Math.max(0, X0), y * w + Math.min(w, X1));
+  return T;
+}
+// Brush strokes, in order, later ones on top: 1 = keep, 3 = remove, 0 = untouched.
+function paint(w, h, strokes) {
+  const T = new Uint8Array(w * h);
   for (const s of strokes) {
     const val = s.mode === 'keep' ? 1 : 3, r = Math.max(1, s.r * h);
     const pts = s.pts.map(([x, y]) => [x * w, y * h]);
@@ -64,8 +78,8 @@ function trimap(w, h, rect, strokes) {
   return T;
 }
 
-function grabcut(d, w, h, rect, strokes) {
-  const N = w * h, T = trimap(w, h, rect, strokes);
+function grabcut(d, w, h, rect) {
+  const N = w * h, T = trimap(w, h, rect);
   const z = new Float32Array(N * 3);
   for (let p = 0; p < N; p++) { z[p * 3] = d[p * 4]; z[p * 3 + 1] = d[p * 4 + 1]; z[p * 3 + 2] = d[p * 4 + 2]; }
 

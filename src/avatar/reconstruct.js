@@ -54,28 +54,69 @@ export async function reconstruct(segs, opts, progress = () => {}) {
   const ox = -nx * vs / 2, oy = -2 * vs, oz = -nz * vs / 2;
   progress(`Carving ${nx}×${ny}×${nz} voxels from the four silhouettes…`); await tick();
 
-  // A voxel is kept only if it falls inside all four silhouettes (masks are dilated
-  // a little so small scale differences between the photos don't eat the body).
+  // Four silhouettes alone give a "visual hull" whose slices are rectangles: at chest
+  // height the arms lie over the torso in the side photos, so each arm would get the
+  // whole chest depth (a slab) and show the side photo's torso on its outer face.
+  // Instead each horizontal slice is built from body-shaped cross-sections:
+  //   - the front and back photos give the pieces across the body at that height
+  //     (torso, arms, legs) as runs of x;
+  //   - the side photos give the depth range (z) and the profile;
+  //   - every piece becomes a rounded cross-section (superellipse). The torso (a piece
+  //     clearly wider than any other, or the only one) takes the full depth from the
+  //     side photos; limbs get a depth about equal to their width, centred in the profile.
+  // A voxel must also stay inside all four (slightly dilated) silhouettes.
   const masks = Object.fromEntries(VIEWS.map((v) => [v, morph(segs[v].mask, segs[v].w, segs[v].h, 1)]));
+  const inMask = (v, p) => {
+    const [u, w] = toPixel(v, P[v], p), S = segs[v], ui = Math.round(u), wi = Math.round(w);
+    return ui >= 0 && wi >= 0 && ui < S.w && wi < S.h && masks[v][wi * S.w + ui] === 1;
+  };
   const occ = new Uint8Array(nx * ny * nz);
   const at = (i, j, k) => (k * ny + j) * nx + i;
-  const p = [0, 0, 0];
-  for (let k = 0; k < nz; k++) {
-    p[2] = oz + (k + 0.5) * vs;
-    for (let j = 0; j < ny; j++) {
-      p[1] = oy + (j + 0.5) * vs;
-      for (let i = 0; i < nx; i++) {
-        p[0] = ox + (i + 0.5) * vs;
-        let inside = 1;
-        for (const v of VIEWS) {
-          const [u, w] = toPixel(v, P[v], p), S = segs[v];
-          const ui = Math.round(u), wi = Math.round(w);
-          if (ui < 0 || wi < 0 || ui >= S.w || wi >= S.h || !masks[v][wi * S.w + ui]) { inside = 0; break; }
+  const xin = new Uint8Array(nx), zin = new Uint8Array(nz), p = [0, 0, 0], EXP = 2.4;
+  const maxGap = Math.round(0.04 * height / vs); // about 7 cm
+  // In a slice, 1 = both photos of a pair see body, 2 = only one does. The two photos
+  // of a pair should agree, so a 2 means one cut-out is wrong:
+  //   - a narrow run between two agreed parts is a shadow one cut-out missed: filled;
+  //   - a run with no agreed part beside it is a whole part one cut-out lost (say the
+  //     back of a dark-haired head): kept;
+  //   - a run along the edge of an agreed part is a small disagreement: dropped.
+  // A real gap (between the legs, beside an arm) is missing from both and stays.
+  const bridge = (row, max) => {
+    for (let i = 0; i < row.length; i++) {
+      if (row[i] !== 2) { if (row[i] !== 1) row[i] = 0; continue; }
+      let e = i; while (e + 1 < row.length && row[e + 1] === 2) e++;
+      const l = i > 0 && row[i - 1] === 1, r = e + 1 < row.length && row[e + 1] === 1;
+      const ok = (l && r && e - i + 1 <= max) || (!l && !r && e - i + 1 >= 2);
+      for (let q = i; q <= e; q++) row[q] = ok ? 1 : 0;
+      i = e;
+    }
+  };
+  for (let j = 0; j < ny; j++) {
+    p[1] = oy + (j + 0.5) * vs;
+    p[2] = 0; for (let i = 0; i < nx; i++) { p[0] = ox + (i + 0.5) * vs; const a0 = inMask('front', p), b0 = inMask('back', p); xin[i] = a0 && b0 ? 1 : a0 || b0 ? 2 : 0; }
+    p[0] = 0; for (let k = 0; k < nz; k++) { p[2] = oz + (k + 0.5) * vs; const a0 = inMask('left', p), b0 = inMask('right', p); zin[k] = a0 && b0 ? 1 : a0 || b0 ? 2 : 0; }
+    bridge(xin, maxGap); bridge(zin, maxGap);
+    let k0 = -1, k1 = -1;
+    for (let k = 0; k < nz; k++) if (zin[k]) { if (k0 < 0) k0 = k; k1 = k; }
+    if (k0 < 0) continue;
+    const pieces = [];
+    for (let i = 0; i < nx; i++) if (xin[i]) { const a0 = i; while (i + 1 < nx && xin[i + 1]) i++; pieces.push([a0, i]); }
+    if (!pieces.length) continue;
+    const widths = pieces.map(([a0, a1]) => a1 - a0 + 1).sort((x, y) => y - x);
+    const cz = (k0 + k1) / 2, rzS = (k1 - k0 + 1) / 2;
+    for (const [a0, a1] of pieces) {
+      const wdt = a1 - a0 + 1, cx = (a0 + a1) / 2, rx = wdt / 2 + 0.5;
+      const torso = pieces.length === 1 || (wdt === widths[0] && wdt >= 1.6 * widths[1]);
+      const rz = (torso ? rzS : Math.min(rzS, rx * 1.05)) + 0.5;
+      for (let i = a0; i <= a1; i++) {
+        const dx = Math.abs(i - cx) / rx;
+        for (let k = k0; k <= k1; k++) {
+          if (!zin[k]) continue;
+          if (dx ** EXP + (Math.abs(k - cz) / rz) ** EXP <= 1) occ[at(i, j, k)] = 1;
         }
-        occ[at(i, j, k)] = inside;
       }
     }
-    if (k % 8 === 0) { progress(`Carving voxels… ${Math.round((100 * k) / nz)}%`); await tick(); }
+    if (j % 24 === 0) { progress(`Building the body… ${Math.round((100 * j) / ny)}%`); await tick(); }
   }
 
   keepLargest(occ, nx, ny, nz);
