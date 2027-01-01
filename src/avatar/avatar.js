@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VIEWS, segment, reconstruct } from './reconstruct.js';
-import { DEFAULT_RECT } from './segment.js';
+import { DEFAULT_RECT, refineCut } from './segment.js';
 import { exportGLB, exportOBJ, exportFBX } from './export.js';
 
 const $ = (id) => document.getElementById(id);
@@ -281,7 +281,18 @@ async function generate() {
   $('go').disabled = true;
   try {
     const t0 = performance.now();
-    const r = await reconstruct(segs, { height: +$('height').value / 100, res: +$('res').value, smoothing: +$('smooth').value }, status);
+    const r = await reconstruct(segs, {
+      height: +$('height').value / 100,
+      renderer,
+      // refine each automatic cut-out with the fitted body as a shape prior; brush strokes stay on top
+      refine: async (view, priorAt) => {
+        const auto = refineCut(photos[view], priorAt);
+        if (!auto) return null;
+        cuts[view].auto = auto;
+        resegment(view);
+        return segs[view];
+      },
+    }, status);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(r.positions, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(r.normals, 3));
@@ -297,7 +308,7 @@ async function generate() {
     result = r;
     $('tools').hidden = false; $('empty').hidden = true;
     frameModel();
-    $('stats').textContent = `${r.stats.triangles.toLocaleString()} triangles · texture ${r.atlas.width}×${r.atlas.height}`;
+    $('stats').textContent = `${r.stats.triangles.toLocaleString()} triangles · texture ${r.atlas.width}×${r.atlas.height} · outline match ${(r.stats.overlap.shape * 100).toFixed(0)}%`;
     status(`Done in ${((performance.now() - t0) / 1000).toFixed(1)} s. Not right? Adjust the settings or replace a photo, then regenerate.`);
   } catch (e) {
     console.error(e);

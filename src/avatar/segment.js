@@ -47,6 +47,61 @@ function upscale(a, img, paintH) {
   return { mask, w, h, k };
 }
 
+// Re-runs the colour-model cut-out with the fitted body's outline as a shape prior:
+// well inside the outline is certainly person, well outside it is certainly
+// background, and only the band along it is decided by colour. Returns a new
+// automatic result at paint resolution (brush strokes still go on top), or null for
+// photos with real transparency.
+export function refineCut(img, priorAt, { workH = 600, paintH = 1200 } = {}) {
+  const k = Math.min(1, workH / img.height);
+  const w = Math.max(8, Math.round(img.width * k)), h = Math.max(8, Math.round(img.height * k));
+  const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data, N = w * h;
+  let transparent = 0;
+  for (let i = 3; i < d.length; i += 4 * 13) if (d[i] < 128) transparent++;
+  if (transparent > N / 13 * 0.05) return null;
+  const prior = priorAt(k, w, h), f = distanceField(prior, w, h);
+  let top = h, bot = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (prior[y * w + x]) { if (y < top) top = y; if (y > bot) bot = y; }
+  const bh = Math.max(1, bot - top), rIn = 0.02 * bh, rOut = 0.04 * bh;
+  const T = new Uint8Array(N);
+  // Soft shape prior across the band: the further outside the fitted outline, the
+  // more a pixel leans to background (and inside, to person); clear colours still win.
+  const bias = new Float32Array(N);
+  for (let p = 0; p < N; p++) { T[p] = f[p] > rOut ? 0 : f[p] < -rIn ? 1 : 2; bias[p] = 3 * Math.max(-1, Math.min(1, f[p] / rOut)); }
+  let m = grabcut(d, w, h, null, T, true, bias, 12);
+  m = morph(morph(m, w, h, 0), w, h, 1);
+  m = largestBlob(m, w, h);
+  m = fillHoles(m, w, h);
+  return upscale({ mask: m, w, h, k }, img, paintH);
+}
+
+// Signed distance to a mask's outline in pixels: positive outside, negative inside.
+export function distanceField(m, w, h) {
+  const INF = 1e9, a = new Float32Array(w * h), b = new Float32Array(w * h);
+  for (let p = 0; p < m.length; p++) { a[p] = m[p] ? 0 : INF; b[p] = m[p] ? INF : 0; }
+  chamfer(a, w, h); chamfer(b, w, h);
+  const out = new Float32Array(w * h);
+  for (let p = 0; p < m.length; p++) out[p] = m[p] ? -b[p] : a[p];
+  return out;
+}
+function chamfer(d, w, h) {
+  const D = Math.SQRT2;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x; let v = d[p];
+    if (x > 0) v = Math.min(v, d[p - 1] + 1);
+    if (y > 0) { v = Math.min(v, d[p - w] + 1); if (x > 0) v = Math.min(v, d[p - w - 1] + D); if (x < w - 1) v = Math.min(v, d[p - w + 1] + D); }
+    d[p] = v;
+  }
+  for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+    const p = y * w + x; let v = d[p];
+    if (x < w - 1) v = Math.min(v, d[p + 1] + 1);
+    if (y < h - 1) { v = Math.min(v, d[p + w] + 1); if (x < w - 1) v = Math.min(v, d[p + w + 1] + D); if (x > 0) v = Math.min(v, d[p + w - 1] + D); }
+    d[p] = v;
+  }
+}
+
 function autoCut(img, rect, workH) {
   const k = Math.min(1, workH / img.height);
   const w = Math.max(8, Math.round(img.width * k)), h = Math.max(8, Math.round(img.height * k));
@@ -96,15 +151,22 @@ function paint(w, h, strokes) {
   return T;
 }
 
-function grabcut(d, w, h, rect) {
-  const N = w * h, T = trimap(w, h, rect);
+// cap: treat colours that fit neither model as background (see below). Off for the
+// first, box-only pass (it would throw away clothing whose colours aren't in the first
+// sample); on for the refinement, when both models have been learned properly.
+// bias: optional per-pixel cost added toward background (+) or person (−), e.g. from a
+// shape prior. gamma: strength of the edge-aware smoothing.
+function grabcut(d, w, h, rect, Tin, cap = false, bias = null, gamma = 6) {
+  const N = w * h, T = Tin || trimap(w, h, rect);
   const z = new Float32Array(N * 3);
   for (let p = 0; p < N; p++) { z[p * 3] = d[p * 4]; z[p * 3 + 1] = d[p * 4 + 1]; z[p * 3 + 2] = d[p * 4 + 2]; }
 
   // First person model: the centre of the box (where the torso usually is) plus any
   // keep strokes. First background model: everything certain to be background.
-  const cx0 = rect.x0 + (rect.x1 - rect.x0) * 0.46, cx1 = rect.x0 + (rect.x1 - rect.x0) * 0.54;
-  const cy0 = rect.y0 + (rect.y1 - rect.y0) * 0.2, cy1 = rect.y0 + (rect.y1 - rect.y0) * 0.45;
+  // (With a shape prior the certain-person pixels are the sample instead.)
+  const r0 = rect || { x0: 0, y0: 0, x1: 0, y1: 0 };
+  const cx0 = Tin ? 2 : r0.x0 + (r0.x1 - r0.x0) * 0.46, cx1 = Tin ? -1 : r0.x0 + (r0.x1 - r0.x0) * 0.54;
+  const cy0 = r0.y0 + (r0.y1 - r0.y0) * 0.18, cy1 = r0.y0 + (r0.y1 - r0.y0) * 0.6;
   const fgIdx = [], bgIdx = [];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const p = y * w + x, t = T[p];
@@ -119,7 +181,7 @@ function grabcut(d, w, h, rect) {
   let sum = 0, cnt = 0;
   const diff2 = (p, q) => { const a = p * 3, b = q * 3; return (z[a] - z[b]) ** 2 + (z[a + 1] - z[b + 1]) ** 2 + (z[a + 2] - z[b + 2]) ** 2; };
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const p = y * w + x; if (x < w - 1) { sum += diff2(p, p + 1); cnt++; } if (y < h - 1) { sum += diff2(p, p + w); cnt++; } }
-  const beta = 1 / (2 * (sum / cnt) + 1e-6), gamma = 6;
+  const beta = 1 / (2 * (sum / cnt) + 1e-6);
   const wR = new Float32Array(N), wD = new Float32Array(N);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const p = y * w + x;
@@ -137,8 +199,8 @@ function grabcut(d, w, h, rect) {
       // A colour that fits neither model is more likely unseen background (a sheet, a
       // door) than person: the background's cost is capped at the person model's
       // 4-sigma level, so such outliers lean to background.
-      const nf = nll(fg, r, gg, b), nb = Math.min(nll(bg, r, gg, b), fgCap);
-      const v = Math.max(-12, Math.min(12, nf - nb));
+      const nf = nll(fg, r, gg, b), nb = cap ? Math.min(nll(bg, r, gg, b), fgCap) : nll(bg, r, gg, b);
+      const v = Math.max(-12, Math.min(12, nf - nb)) + (bias ? bias[p] : 0);
       Du[p] = v;
       if (round === 0) Q[p] = 1 / (1 + Math.exp(v));
     }
