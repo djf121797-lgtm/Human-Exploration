@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
+<title>Human Exploration</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "../node_modules/three/build/three.module.js",
+  "three/addons/": "../node_modules/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud" hidden>
+  <section id="loc">
+    <div id="sys"></div>
+    <h2 id="place"></h2>
+    <p id="fact"></p>
+  </section>
+  <section id="stats">
+    <div><span>Speed</span><b id="spd">0</b></div>
+    <div><span>Current</span><b id="flow">—</b></div>
+    <div><span>Heart</span><b id="bpm">72 bpm</b></div>
+    <div><span>Found</span><b id="found">0</b></div>
+  </section>
+  <section id="junction"></section>
+  <div id="miniframe"><span>Position</span></div>
+  <div id="keys">W/S move · Shift boost · A/D pick branch · Space turn around · drag to look · V view · M body map</div>
+</div>
+
+<div id="toast"></div>
+
+<div id="map" hidden>
+  <div id="labels"></div>
+  <aside id="panel">
+    <h1>Human Exploration</h1>
+    <p id="mapmsg">Pick an opening to enter the body.</p>
+    <h3>Enter through</h3>
+    <div id="entries" class="btns"></div>
+    <h3>Landmarks found <span id="lmcount"></span></h3>
+    <div id="lms" class="btns"></div>
+    <button id="resume" class="primary" hidden>Dive back in</button>
+    <p class="note">Drag to rotate, scroll to zoom. Organs are placed where they sit in a real adult; shapes are simplified.</p>
+  </aside>
+</div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>

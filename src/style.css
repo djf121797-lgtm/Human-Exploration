@@ -1,0 +1,50 @@
+:root { --ink: #f6e9ec; --dim: #c9a9b2; --acc: #5ff2e0; --panel: rgba(18, 6, 10, 0.78); }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #12060a; color: var(--ink);
+  font: 15px/1.45 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; user-select: none; }
+canvas { display: block; width: 100vw; height: 100vh; }
+[hidden] { display: none !important; }
+
+#hud section, #panel, #toast, #miniframe span, #keys { background: var(--panel); border: 1px solid rgba(95, 242, 224, 0.25);
+  border-radius: 10px; backdrop-filter: blur(6px); }
+
+#loc { position: fixed; top: 16px; left: 16px; width: min(420px, 40vw); padding: 12px 16px; }
+#sys { color: var(--acc); font-size: 13px; }
+#place { margin: 2px 0 4px; font-size: 24px; line-height: 1.1; font-weight: 600; }
+#fact { margin: 0; color: var(--dim); font-size: 14px; }
+
+#stats { position: fixed; top: 16px; right: 16px; display: grid; grid-template-columns: repeat(4, auto); gap: 18px; padding: 10px 16px; }
+#stats span { display: block; color: var(--dim); font-size: 12px; }
+#stats b { font-size: 17px; font-weight: 600; }
+
+#junction { position: fixed; bottom: 48px; left: 50%; transform: translateX(-50%); padding: 10px 12px; text-align: center; max-width: 60vw; }
+#junction:empty { display: none; }
+#junction .hd { color: var(--dim); font-size: 13px; margin-bottom: 6px; }
+#junction .opts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+#junction button, .btns button, #resume { font: inherit; font-size: 14px; color: var(--ink); background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+#junction button.sel { border-color: var(--acc); color: #001a17; background: var(--acc); font-weight: 600; }
+#junction button:hover, .btns button:hover { border-color: var(--acc); }
+
+#miniframe { position: fixed; left: 16px; bottom: 16px; width: 170px; height: 260px; border: 1px solid rgba(95, 242, 224, 0.35);
+  border-radius: 10px; pointer-events: none; }
+#miniframe span { position: absolute; top: -12px; left: 10px; padding: 0 8px; font-size: 12px; color: var(--acc); }
+#keys { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); padding: 4px 12px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+
+#toast { position: fixed; top: 110px; left: 50%; transform: translateX(-50%); padding: 10px 18px; font-weight: 600;
+  opacity: 0; transition: opacity 0.4s; pointer-events: none; border-color: var(--acc); }
+#toast.on { opacity: 1; }
+
+#map #panel { position: fixed; top: 16px; right: 16px; bottom: 16px; width: 340px; padding: 20px; overflow-y: auto; }
+#panel h1 { margin: 0 0 6px; font-size: 30px; line-height: 1.05; }
+#panel h3 { margin: 18px 0 8px; font-size: 14px; color: var(--acc); font-weight: 600; }
+#panel p { margin: 0; color: var(--dim); }
+#panel .note { margin-top: 18px; font-size: 13px; }
+.btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.btns .none { color: var(--dim); font-size: 13px; }
+#resume { margin-top: 18px; width: 100%; }
+.primary { background: var(--acc) !important; color: #001a17 !important; font-weight: 600; border-color: var(--acc) !important; }
+
+#labels div { position: fixed; left: 0; top: 0; font-size: 13px; color: var(--ink); text-shadow: 0 0 4px #000, 0 0 8px #000;
+  pointer-events: none; white-space: nowrap; }
+#labels .you { color: var(--acc); font-weight: 700; }

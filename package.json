@@ -1,0 +1,17 @@
+{
+  "name": "human-exploration",
+  "productName": "Human Exploration",
+  "version": "0.1.0",
+  "description": "Pilot a microscopic capsule through a 3D human body: airways, digestive tract, blood vessels, heart, kidneys and more.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "license": "MIT",
+  "dependencies": {
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "electron": "45.8.3"
+  }
+}
