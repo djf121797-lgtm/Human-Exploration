@@ -13,7 +13,7 @@ Enter through the mouth, nose, anus or urethra. From there you can ride the pass
   - **Female:** short urethra, vagina → cervix → uterus → fallopian tubes → ovaries, with ovarian and uterine vessels. Wider pelvis and hips, breasts and mammary glands.
   - **Male:** prostatic, membranous and penile urethra; testis → epididymis and vas deferens → seminal vesicle → ejaculatory duct → prostate, with testicular vessels. Broader shoulders and a narrower pelvis.
 
-You can move with or against the current. The heartbeat pulses the arteries, and the airways follow breathing. Red cells, chyme and air particles flow past. You find 36 landmarks along the way, each with a short fact, and you can jump back to any landmark from the body map.
+You can move with or against the current. The heartbeat pulses the arteries, and the airways follow breathing. Red cells, chyme and air particles flow past. You find 39 landmarks along the way, each with a short fact, and you can jump back to any landmark from the body map.
 
 ## Body layers
 
