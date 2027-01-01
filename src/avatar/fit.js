@@ -461,6 +461,10 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
     const F = R6[iF], lu = landmarks(F.m, F.w, F.h, F.P.foot * F.fy, F.P.top * F.fy, F.P.uc * F.fx);
     const pairs = [[0, 0]];
     for (const key of ['crotch', 'neck']) if (lt[key] && lu[key] && Math.abs(lt[key] - lu[key]) < 0.08) pairs.push([lt[key] * H, lu[key] * H]);
+    // the head above the neck keeps (nearly) its proportions: a neck measured off by a
+    // few centimetres must not stretch or squash the head
+    const nk = pairs.length > 1 && pairs[pairs.length - 1][0] > 0.7 * H ? pairs[pairs.length - 1] : null;
+    if (nk) { const kH = (H - nk[1]) / (H - nk[0]), c = Math.min(1.06, Math.max(0.94, kH)); nk[1] = H - (H - nk[0]) * c; }
     pairs.push([H, H]);
     const remap = (y) => { for (let j = 1; j < pairs.length; j++) if (y <= pairs[j][0] || j === pairs.length - 1) { const [a0, b0] = pairs[j - 1], [a1, b1] = pairs[j]; return b0 + ((y - a0) * (b1 - b0)) / (a1 - a0 || 1); } return y; };
     for (let i = 1; i < rest.length; i += 3) rest[i] = remap(rest[i]);
@@ -557,11 +561,21 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
   // faces the direction of movement move, so the chest never slides because a side
   // outline changed.
   const pos = posed.slice(), tbuf = R6.map((R) => new Uint8Array(R.w * R.h));
+  // The head keeps the template's shape (only scaled and placed): hair, lights behind
+  // the head and small head turns make its outlines unreliable, and following them
+  // gave lumpy, disfigured heads. It fades in over the neck.
+  let cx = 0, cz = 0, nc = 0;
+  for (let i = 0; i < n; i++) if (posed[i * 3 + 1] > 0.9 * H) { cx += posed[i * 3]; cz += posed[i * 3 + 2]; nc++; }
+  cx /= nc || 1; cz /= nc || 1;
+  const head = new Float32Array(n);
+  for (let i = 0; i < n; i++) head[i] = smooth(0.82 * H, 0.86 * H, posed[i * 3 + 1]) * (1 - smooth(0.13, 0.18, Math.hypot(posed[i * 3] - cx, posed[i * 3 + 2] - cz)));
   const iters = 6, CAP = 0.03, IGNORE = 0.025, used = live();
   const Dx = new Float32Array(n), Dz = new Float32Array(n), Wv = new Float32Array(n);
+  let hx = 0, hz = 0; // the head's overall shift (it moves as a whole)
   for (let it = 0; it < iters; it++) {
     const nrm = vertexNormals(pos, T.idx);
     Dx.fill(0); Dz.fill(0); Wv.fill(0);
+    const hsu = [];
     for (const v of used) {
       const R = R6[v], tm = fillTris(pos, T.idx, R, tbuf[v]), { w, h } = R, mpp = R.P.s / R.fx, [ux, , uz] = R.c.u;
       for (let i = 0; i < n; i++) {
@@ -574,15 +588,26 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
         const d = R.sdf[p0] * mpp; // metres outside (+) or inside (−) the cut-out
         if (Math.abs(d) > IGNORE) continue;
         const move = -d * Math.sign(na); // along the image direction: out if the cut-out is bigger
+        if (head[i] > 0.5) { hsu.push([move, ux, uz]); continue; }
         Dx[i] += move * ux; Dz[i] += move * uz; Wv[i] += 1;
       }
+    }
+    // head shift: least squares over all views' sideways offsets (each view sees only
+    // its own sideways direction), half a step at a time
+    if (hsu.length > 20) {
+      let a = 0, b = 0, c = 0, ex = 0, ez = 0;
+      for (const [m, ux, uz] of hsu) { a += ux * ux; b += ux * uz; c += uz * uz; ex += m * ux; ez += m * uz; }
+      // both sides of the head are measured: their average is the shift, their difference is width (ignored)
+      const det = a * c - b * b;
+      if (det > 1e-6) { hx += (0.5 * (c * ex - b * ez)) / det; hz += (0.5 * (a * ez - b * ex)) / det; }
+      const l = Math.hypot(hx, hz); if (l > 0.05) { hx *= 0.05 / l; hz *= 0.05 / l; }
     }
     const nx = relax(Dx, adj, 12), nz = relax(Dz, adj, 12), den = relax(Wv, adj, 12);
     for (let i = 0; i < n; i++) {
       if (den[i] <= 1e-4) continue;
       const g = Math.min(1, den[i] * 4) / den[i], dx = nx[i] * g, dz = nz[i] * g, l = Math.hypot(dx, dz);
       if (l < 1e-6) continue;
-      const face = smooth(0.2, 0.6, Math.abs((nrm[i * 3] * dx + nrm[i * 3 + 2] * dz) / l)), kk = 0.7 * face * (1 - G.zone[i]);
+      const face = smooth(0.2, 0.6, Math.abs((nrm[i * 3] * dx + nrm[i * 3 + 2] * dz) / l)), kk = 0.7 * face * (1 - G.zone[i]) * (1 - head[i]);
       pos[i * 3] += dx * kk; pos[i * 3 + 2] += dz * kk;
     }
     for (let i = 0; i < n; i++) {
@@ -590,6 +615,9 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
       if (l > CAP) { pos[i * 3] = posed[i * 3] + (dx * CAP) / l; pos[i * 3 + 2] = posed[i * 3 + 2] + (dz * CAP) / l; }
     }
     laplacianSmooth(pos, adj, 1, 0.5); laplacianSmooth(pos, adj, 1, -0.53); // Taubin: smooths without shrinking
+    for (let i = 0; i < n; i++) if (head[i] > 0) {
+      pos[i * 3] += (posed[i * 3] + hx - pos[i * 3]) * head[i]; pos[i * 3 + 1] += (posed[i * 3 + 1] - pos[i * 3 + 1]) * head[i]; pos[i * 3 + 2] += (posed[i * 3 + 2] + hz - pos[i * 3 + 2]) * head[i];
+    }
     progress(`Shaping the body to the outlines… ${Math.round(((it + 1) / iters) * 100)}%`); await tick();
   }
   recentre(pos, R6);
