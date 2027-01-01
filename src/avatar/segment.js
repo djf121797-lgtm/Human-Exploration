@@ -85,6 +85,33 @@ export function refineCut(img, priorAt, { workH = 600, paintH = 1200, extraBg = 
   return upscale({ mask: m, w, h, k }, img, paintH);
 }
 
+// Cut-out from a trimap made elsewhere (0 background, 1 person, 2 decide by colour),
+// e.g. from motion in a video. Returns an automatic result at paint resolution.
+export function cutFromTrimap(img, makeT, { workH = 450, paintH = 900 } = {}) {
+  const k = Math.min(1, workH / img.height);
+  const w = Math.max(8, Math.round(img.width * k)), h = Math.max(8, Math.round(img.height * k));
+  const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data, T = makeT(w, h);
+  let m = grabcut(d, w, h, null, T, true, null, 8);
+  m = morph(morph(m, w, h, 0), w, h, 1);
+  m = blobWithMost(m, w, h, (p) => T[p] === 1);
+  m = fillHoles(m, w, h);
+  return upscale({ mask: m, w, h, k }, img, paintH);
+}
+// Fills every region the mask encloses, whatever its size.
+export function fillEnclosed(m, w, h) {
+  const out = new Uint8Array(m.length).fill(1), stack = [];
+  const push = (p) => { if (!m[p] && out[p]) { out[p] = 0; stack.push(p); } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (stack.length) {
+    const p = stack.pop(), x = p % w;
+    if (x > 0) push(p - 1); if (x < w - 1) push(p + 1); if (p >= w) push(p - w); if (p < m.length - w) push(p + w);
+  }
+  return out;
+}
+
 // Signed distance to a mask's outline in pixels: positive outside, negative inside.
 export function distanceField(m, w, h) {
   const INF = 1e9, a = new Float32Array(w * h), b = new Float32Array(w * h);
@@ -341,7 +368,24 @@ export function morph(m, w, h, dilate) {
   }
   return o;
 }
-function largestBlob(m, w, h) {
+// The connected region holding the most pixels that pass a test.
+function blobWithMost(m, w, h, test) {
+  const lab = new Int32Array(m.length), stack = [];
+  let best = 0, bestN = -1, id = 0;
+  for (let s = 0; s < m.length; s++) {
+    if (!m[s] || lab[s]) continue;
+    id++; let n = 0; lab[s] = id; stack.push(s);
+    while (stack.length) {
+      const p = stack.pop(), x = p % w; if (test(p)) n++;
+      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) if (q >= 0 && q < m.length && m[q] && !lab[q]) { lab[q] = id; stack.push(q); }
+    }
+    if (n > bestN) { bestN = n; best = id; }
+  }
+  const out = new Uint8Array(m.length);
+  for (let p = 0; p < m.length; p++) out[p] = lab[p] === best ? 1 : 0;
+  return out;
+}
+export function largestBlob(m, w, h) {
   const lab = new Int32Array(m.length), stack = [];
   let best = 0, bestN = 0, id = 0;
   for (let s = 0; s < m.length; s++) {

@@ -3,9 +3,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VIEWS, photoViews, segment, reconstruct } from './reconstruct.js';
-import { DEFAULT_RECT, refineCut } from './segment.js';
+import { DEFAULT_RECT, refineCut, cutFromTrimap } from './segment.js';
 import { exportGLB, exportOBJ, exportFBX } from './export.js';
-import { extractFrames, stillBackground } from './video.js';
+import { extractFrames, stillBackground, motionModel, steadiness } from './video.js';
 import { camera } from './views.js';
 
 const $ = (id) => document.getElementById(id);
@@ -104,11 +104,28 @@ async function setVideo(blob) {
   try {
     const frames = await extractFrames(blob, { progress: status });
     const segsV = [], cutsV = [];
+    status('Learning the room from the frames…'); await new Promise((r) => setTimeout(r, 0));
+    const motion = motionModel(frames), f0 = frames[0].bitmap, kk = Math.min(1, VW.workH / f0.height);
+    const cov = motion.coverage(Math.max(8, Math.round(f0.width * kk)), Math.max(8, Math.round(f0.height * kk)));
+    const useMotion = cov > 0.01 && cov < 0.7; // otherwise the camera moved, or nothing did
+    const key = JSON.stringify({ ...DEFAULT_RECT }) + VW.workH + '/' + VW.paintH;
+    // two kinds of cut-out: from colour alone, and from what moved against the room.
+    // Whichever set is steadier across frames is kept.
+    const colourCuts = [], colourSegs = [], motionCuts = [], motionSegs = [];
     for (let i = 0; i < frames.length; i++) {
       status(`Cutting out frame ${i + 1} of ${frames.length}…`); await new Promise((r) => setTimeout(r, 0));
-      cutsV[i] = {};
-      try { segsV[i] = segment(frames[i].bitmap, { rect: { ...DEFAULT_RECT }, ...VW, cache: cutsV[i] }); } catch { segsV[i] = null; }
+      const img = frames[i].bitmap;
+      colourCuts[i] = {};
+      try { colourSegs[i] = segment(img, { rect: { ...DEFAULT_RECT }, ...VW, cache: colourCuts[i] }); } catch { colourSegs[i] = null; }
+      if (!useMotion) continue;
+      try {
+        motionCuts[i] = { img, key, auto: cutFromTrimap(img, (w, h) => motion.trimap(i, w, h), VW) };
+        motionSegs[i] = segment(img, { rect: { ...DEFAULT_RECT }, ...VW, cache: motionCuts[i] });
+      } catch { motionSegs[i] = null; }
     }
+    const pickMotion = useMotion && steadiness(motionSegs) <= steadiness(colourSegs);
+    for (let i = 0; i < frames.length; i++) { segsV[i] = pickMotion ? motionSegs[i] : colourSegs[i]; cutsV[i] = pickMotion ? motionCuts[i] : colourCuts[i]; }
+    vid.motion = pickMotion; vid.model = motion;
     const found = segsV.filter(Boolean).length;
     if (found < 12) throw new Error(`A person was found in only ${found} of ${frames.length} frames. Check that the whole body is in view.`);
     for (const f of vid.frames) f.bitmap.close?.();
@@ -116,7 +133,7 @@ async function setVideo(blob) {
     drawVideo();
     $('vpick').textContent = 'Replace';
     $('vhint').hidden = true;
-    status(`${frames.length} frames ready (a person found in ${found}).`);
+    status(`${frames.length} frames ready (a person found in ${found}).` + (useMotion ? '' : ' The camera seems to move (or nothing does), so the cut-outs rely on colour alone: prop the phone up for better results.'), !useMotion);
   } catch (e) { console.error(e); status(e.message, true); }
   vid.busy = false; refresh();
 }
@@ -353,7 +370,7 @@ async function generate() {
         // refine with the fitted body and the still camera's view of the room
         refine: async (j, priorAt) => {
           const i = idx[j], img = vid.frames[i].bitmap;
-          const auto = refineCut(img, priorAt, { ...VW, extraBg: (w, h) => vid.still(idx.indexOf(i), w, h) });
+          const auto = refineCut(img, priorAt, { ...VW, extraBg: (w, h) => (vid.motion ? vid.model.roomLike(i, w, h) : vid.still(i, w, h)) });
           if (!auto) return null;
           vid.cuts[i].auto = auto;
           vid.segs[i] = segment(img, { rect: { ...DEFAULT_RECT }, ...VW, cache: vid.cuts[i] });

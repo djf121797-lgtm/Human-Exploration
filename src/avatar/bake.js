@@ -76,6 +76,7 @@ function bakeFS(NV) {
     vec2 rel = vec2((u - vCrop[${i}].x) / vCrop[${i}].z, (w - vCrop[${i}].y) / vCrop[${i}].w);
     vec3 col = texture2D(atlas, vCell[${i}].xy + clamp(rel, 0.0, 1.0) * vCell[${i}].zw).rgb * vGain[${i}];
     float wt = pow(max(nd, 0.0), 6.0) * vis * edge;
+    C[${i}] = col; Wv[${i}] = wt;
     acc += col * wt; wsum += wt;
     float fb = max(nd, 0.0) * (0.2 + 0.8 * vis) * (0.05 + 0.95 * edge); // fallback: still avoid cut-out edges
     if (fb > bestW) { bestW = fb; best = col; }
@@ -87,8 +88,18 @@ uniform vec4 vA[${NV}]; uniform vec4 vB[${NV}]; uniform vec3 vU[${NV}]; uniform 
 varying vec3 vP; varying vec3 vN;
 void main() {
   vec3 n = normalize(vN), acc = vec3(0.0), best = vec3(0.5); float wsum = 0.0, bestW = -1.0;
+  vec3 C[${NV}]; float Wv[${NV}];
   ${body}
-  gl_FragColor = vec4(clamp(wsum > 0.002 ? acc / wsum : best, 0.0, 1.0), 1.0);
+  if (wsum <= 0.002) { gl_FragColor = vec4(clamp(best, 0.0, 1.0), 1.0); return; }
+  // Robust blend: down-weight colours that disagree with the others (a bit of room
+  // caught in one frame's cut-out, a highlight, a frame where an arm moved).
+  vec3 m = acc / wsum;
+  for (int it = 0; it < 2; it++) {
+    vec3 a2 = vec3(0.0); float w2 = 0.0;
+    ${Array.from({ length: NV }, (_, i) => `{ vec3 d = C[${i}] - m; float k = Wv[${i}] * exp(-dot(d, d) / 0.018); a2 += C[${i}] * k; w2 += k; }`).join('\n    ')}
+    if (w2 > wsum * 0.05) m = a2 / w2;
+  }
+  gl_FragColor = vec4(clamp(m, 0.0, 1.0), 1.0);
 }`;
 }
 const bakeVS = `varying vec3 vP; varying vec3 vN;
