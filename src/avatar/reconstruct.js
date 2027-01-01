@@ -19,92 +19,23 @@ const CAM = {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-// ------------------------------------------------------------------ segmentation
-// Cut the person out: transparent pixels are background; otherwise pixels close to
-// the colour of the image border are background. Keeps the largest blob and fills holes.
-export function segment(img, threshold = 38, workH = 720) {
-  const k = Math.min(1, workH / img.height);
-  const w = Math.round(img.width * k), h = Math.round(img.height * k);
-  const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(img, 0, 0, w, h);
-  const d = g.getImageData(0, 0, w, h).data;
-  let hasAlpha = false;
-  for (let i = 3; i < d.length; i += 4 * 97) if (d[i] < 250) { hasAlpha = true; break; }
-
-  // background colour: median of the border pixels
-  const rs = [], gs = [], bs = [];
-  const bw = Math.max(2, Math.round(Math.min(w, h) * 0.02));
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    if (x >= bw && x < w - bw && y >= bw && y < h - bw) continue;
-    if ((x + y) % 3) continue;
-    const i = (y * w + x) * 4; rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]);
-  }
-  const med = (a) => a.sort((p, q) => p - q)[a.length >> 1];
-  const bg = [med(rs), med(gs), med(bs)];
-
-  let m = new Uint8Array(w * h);
-  for (let p = 0, i = 0; p < m.length; p++, i += 4) {
-    if (hasAlpha) { m[p] = d[i + 3] > 127 ? 1 : 0; continue; }
-    const dr = d[i] - bg[0], dg = d[i + 1] - bg[1], db = d[i + 2] - bg[2];
-    m[p] = Math.sqrt(0.3 * dr * dr + 0.59 * dg * dg + 0.11 * db * db) > threshold ? 1 : 0;
-  }
-  m = morph(morph(m, w, h, 0), w, h, 1); // open: remove speckles
-  m = largestBlob(m, w, h);
-  m = fillHoles(m, w, h);
-  let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (m[y * w + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-  if (x1 < 0) throw new Error('No person found in the photo. Try a plainer background or change the background sensitivity.');
-  return { mask: m, w, h, k, img, bbox: { x0, y0, x1, y1 }, bg };
-}
-function morph(m, w, h, dilate) {
-  const o = new Uint8Array(m.length);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let v = dilate ? 0 : 1;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const xx = x + dx, yy = y + dy;
-      const s = xx < 0 || yy < 0 || xx >= w || yy >= h ? 0 : m[yy * w + xx];
-      if (dilate) v |= s; else v &= s;
-    }
-    o[y * w + x] = v;
-  }
-  return o;
-}
-function largestBlob(m, w, h) {
-  const lab = new Int32Array(m.length), stack = [];
-  let best = 0, bestN = 0, id = 0;
-  for (let s = 0; s < m.length; s++) {
-    if (!m[s] || lab[s]) continue;
-    id++; let n = 0; stack.push(s); lab[s] = id;
-    while (stack.length) {
-      const p = stack.pop(); n++;
-      const x = p % w, y = (p / w) | 0;
-      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1])
-        if (q >= 0 && m[q] && !lab[q]) { lab[q] = id; stack.push(q); }
-    }
-    if (n > bestN) { bestN = n; best = id; }
-  }
-  const o = new Uint8Array(m.length);
-  for (let p = 0; p < m.length; p++) o[p] = lab[p] === best ? 1 : 0;
-  return o;
-}
-function fillHoles(m, w, h) {
-  const out = new Uint8Array(m.length).fill(1), stack = [];
-  const seed = (p) => { if (!m[p] && out[p]) { out[p] = 0; stack.push(p); } };
-  for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
-  for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
-  while (stack.length) {
-    const p = stack.pop(), x = p % w, y = (p / w) | 0;
-    if (x > 0) seed(p - 1); if (x < w - 1) seed(p + 1); if (y > 0) seed(p - w); if (y < h - 1) seed(p + w);
-  }
-  return out;
-}
+import { segment, morph } from './segment.js';
+export { segment };
 
 // ------------------------------------------------------------------ reconstruction
 // Maps a body point to pixel coordinates of one segmented view.
+// Robust to stray specks left in a cut-out: the horizontal centre is the outline's
+// centre of mass, and its top and bottom are the rows where 0.05% / 99.95% of its
+// pixels have been passed, rather than the first and last pixel.
 function projector(seg, height) {
-  const { bbox } = seg, s = height / (bbox.y1 - bbox.y0 + 1); // metres per pixel
-  const uc = (bbox.x0 + bbox.x1) / 2;
-  return { s, uc, foot: bbox.y1 };
+  const { mask, w, h } = seg, rows = new Float64Array(h);
+  let n = 0, sx = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x]) { rows[y]++; sx += x; n++; }
+  let acc = 0, top = 0, foot = h - 1;
+  for (let y = 0; y < h; y++) { acc += rows[y]; if (acc >= n * 0.0005) { top = y; break; } }
+  acc = 0;
+  for (let y = h - 1; y >= 0; y--) { acc += rows[y]; if (acc >= n * 0.0005) { foot = y; break; } }
+  return { s: height / (foot - top + 1), uc: sx / n, foot };
 }
 function toPixel(view, P, p) {
   const c = CAM[view];
@@ -116,7 +47,7 @@ function toPixel(view, P, p) {
 export async function reconstruct(segs, opts, progress = () => {}) {
   const { height = 1.75, res = 240, smoothing = 20 } = opts;
   const P = Object.fromEntries(VIEWS.map((v) => [v, projector(segs[v], height)]));
-  const half = (v) => ((segs[v].bbox.x1 - segs[v].bbox.x0) / 2 + 3) * P[v].s;
+  const half = (v) => (Math.max(P[v].uc - segs[v].bbox.x0, segs[v].bbox.x1 - P[v].uc) + 3) * P[v].s;
   const hx = Math.max(half('front'), half('back')), hz = Math.max(half('left'), half('right'));
   const vs = height / res; // voxel size
   const nx = Math.ceil((2 * hx) / vs) + 4, ny = res + 6, nz = Math.ceil((2 * hz) / vs) + 4;
@@ -147,6 +78,8 @@ export async function reconstruct(segs, opts, progress = () => {}) {
     if (k % 8 === 0) { progress(`Carving voxels… ${Math.round((100 * k) / nz)}%`); await tick(); }
   }
 
+  keepLargest(occ, nx, ny, nz);
+
   // Soften the blocky volume so the surface comes out smooth.
   progress('Smoothing the volume…'); await tick();
   let f = Float32Array.from(occ);
@@ -162,6 +95,26 @@ export async function reconstruct(segs, opts, progress = () => {}) {
   progress('Projecting the photos onto the surface…'); await tick();
   const tex = await texture(mesh, nrm, segs, P, { occ, nx, ny, nz, ox, oy, oz, vs });
   return { ...tex, stats: { voxels: [nx, ny, nz], triangles: mesh.idx.length / 3, vertices: mesh.pos.length / 3 } };
+}
+
+// Keeps the largest 6-connected piece of the volume, so stray bits that happened to
+// line up in all four silhouettes don't float around the model.
+function keepLargest(occ, nx, ny, nz) {
+  const lab = new Int32Array(occ.length), stack = [];
+  let id = 0, best = 0, bestN = 0;
+  const sxy = nx * ny;
+  for (let s = 0; s < occ.length; s++) {
+    if (!occ[s] || lab[s]) continue;
+    id++; let n = 0; lab[s] = id; stack.push(s);
+    while (stack.length) {
+      const p = stack.pop(); n++;
+      const i = p % nx, j = ((p / nx) | 0) % ny, k = (p / sxy) | 0;
+      const nb = [i > 0 ? p - 1 : -1, i < nx - 1 ? p + 1 : -1, j > 0 ? p - nx : -1, j < ny - 1 ? p + nx : -1, k > 0 ? p - sxy : -1, k < nz - 1 ? p + sxy : -1];
+      for (const q of nb) if (q >= 0 && occ[q] && !lab[q]) { lab[q] = id; stack.push(q); }
+    }
+    if (n > bestN) { bestN = n; best = id; }
+  }
+  for (let p = 0; p < occ.length; p++) if (lab[p] !== best) occ[p] = 0;
 }
 
 function blur3(f, nx, ny, nz) {

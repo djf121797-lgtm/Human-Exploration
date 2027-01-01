@@ -25,7 +25,8 @@
     <ul>
       <li>Whole body in every photo, head to feet, standing in the same pose.</li>
       <li>Arms held a little away from the body (an A-pose), feet slightly apart.</li>
-      <li>A plain background that contrasts with the person, or photos with a transparent background.</li>
+      <li>Any background works, but the less cluttered it is, the less fixing the cut-out needs. Photos with a transparent background are used as they are.</li>
+      <li>Check every cut-out with <b>Edit cut-out</b>: draw a box around the person, then brush over anything it got wrong.</li>
       <li>Camera at chest height and several metres away, zoomed in, so the views are not distorted.</li>
       <li><b>Left side</b> is the person's left side (they face your left); <b>right side</b> is their right side.</li>
     </ul>
@@ -33,7 +34,6 @@
 
   <h3>Settings</h3>
   <label class="row">Height <span><input id="height" type="number" min="100" max="230" value="175"> cm</span></label>
-  <label class="row">Background sensitivity <input id="thresh" type="range" min="10" max="90" value="38"></label>
   <label class="row">Detail <select id="res"><option value="160">Draft</option><option value="240" selected>Standard</option><option value="340">High</option></select></label>
   <label class="row">Surface smoothing <input id="smooth" type="range" min="0" max="40" value="20"></label>
   <label class="check"><input id="consent" type="checkbox"> The person in these photos agrees to being made into a 3D model.</label>
@@ -60,6 +60,22 @@
   </div>
   <div id="stats"></div>
 </main>
+
+<div id="editor" hidden role="dialog" aria-modal="true" aria-labelledby="ed-title">
+  <div class="ed-bar">
+    <strong id="ed-title">Cut-out</strong>
+    <div class="seg" role="group" aria-label="Tool">
+      <button data-tool="box" class="on">Box</button><button data-tool="keep">Keep brush</button><button data-tool="remove">Remove brush</button>
+    </div>
+    <label class="ed-size">Brush size <input id="ed-size" type="range" min="4" max="90" value="22"></label>
+    <button id="ed-undo">Undo</button>
+    <button id="ed-reset">Reset</button>
+    <span id="ed-status" role="status"></span>
+    <button id="ed-done" class="done">Done</button>
+  </div>
+  <div class="ed-stage"><canvas id="ed-cv"></canvas></div>
+  <p class="ed-help"><b>Box:</b> drag a rectangle around the person; everything outside it is background. <b>Keep brush:</b> paint over parts of the person that were cut off. <b>Remove brush:</b> paint over background that was kept. The darkened area is what the app treats as background.</p>
+</div>
 
 <script type="module" src="avatar/avatar.js"></script>
 </body>
