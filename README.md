@@ -9,6 +9,9 @@ Enter through the mouth, nose, anus or urethra. From there you can ride the pass
 - **Into the blood:** cross the alveolar membrane into the pulmonary capillaries, or cross a villus wall in the jejunum into the portal system.
 - **Circulation:** pulmonary veins → left atrium → left ventricle → aorta → carotids and brain, the eyes, the arms and hands, celiac trunk (liver, spleen), kidneys, iliac and leg arteries, down to the feet. Veins carry you back through the venae cavae to the right heart and out to the lungs again.
 - **Urinary tract:** glomerulus → nephron → renal pelvis → ureter → bladder → urethra.
+- **Male or female body:** pick one on the body map. Your choice is remembered.
+  - **Female:** short urethra, vagina → cervix → uterus → fallopian tubes → ovaries, with ovarian and uterine vessels. Wider pelvis and hips, breasts and mammary glands.
+  - **Male:** prostatic, membranous and penile urethra; testis → epididymis and vas deferens → seminal vesicle → ejaculatory duct → prostate, with testicular vessels. Broader shoulders and a narrower pelvis.
 
 You can move with or against the current. The heartbeat pulses the arteries, and the airways follow breathing. Red cells, chyme and air particles flow past. You find 36 landmarks along the way, each with a short fact, and you can jump back to any landmark from the body map.
 

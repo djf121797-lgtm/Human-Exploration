@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { nodes, edges, systemOf, organs, torsoProfile, limbs, joints, bones, labels } from './anatomy.js';
+import { buildAnatomy, systemOf } from './anatomy.js';
+
+// The chosen body (male or female) is remembered between launches.
+let sex = 'male';
+try { if (localStorage.getItem('he-sex') === 'female') sex = 'female'; } catch {}
+const { nodes, edges, organs, torsoProfile, skinBlobs, skinRods, limbs, joints, bones, pelvis, labels } = buildAnatomy(sex);
 
 const $ = (id) => document.getElementById(id);
 const V3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
@@ -45,11 +50,11 @@ function xray(color, base = 0.06, rim = 0.55) {
   });
 }
 
-const typeColor = { art: 0xff3344, vein: 0x4a6cff, pulmA: 0x6a7cff, pulmV: 0xff4455, gi: 0xf09a70, air: 0xbfe6ff, bile: 0x9fd94a, urine: 0xf2dc4a, mem: 0xffffff };
+const typeColor = { art: 0xff3344, vein: 0x4a6cff, pulmA: 0x6a7cff, pulmV: 0xff4455, gi: 0xf09a70, air: 0xbfe6ff, bile: 0x9fd94a, urine: 0xf2dc4a, mem: 0xffffff, repro: 0xd98cff };
 const wall = { // interior look of each passage type
   art: ['#9a1020', '255,120,120', 'vessels'], vein: ['#5a1030', '180,80,140', 'vessels'],
   pulmA: ['#5a1030', '180,80,140', 'vessels'], pulmV: ['#9a1020', '255,120,120', 'vessels'],
-  gi: ['#c0506a', '255,190,200', 'blotch'], air: ['#e8b0b8', '255,240,240', 'blotch'],
+  gi: ['#c0506a', '255,190,200', 'blotch'], repro: ['#b0607a', '255,200,225', 'folds'], air: ['#e8b0b8', '255,240,240', 'blotch'],
   bile: ['#7a8a30', '220,240,120', 'blotch'], urine: ['#b09a40', '255,240,150', 'blotch'], mem: ['#e0c0d0', '255,255,255', 'blotch'],
 };
 
@@ -193,6 +198,8 @@ for (const s of [1, -1]) {
   skin.add(blob([s * 0.305, 0.8, 0.03], [0.022, 0.065, 0.045], skinMat, [s * 0.1, 0, 0]));
   skin.add(blob([s * 0.09, 0.035, 0.035], [0.042, 0.032, 0.115], skinMat));
 }
+for (const [p, sc] of skinBlobs) skin.add(blob(p, sc, skinMat));
+for (const [a, b, r1, r2] of skinRods) { skin.add(between(a, b, r1, r2, skinMat)); skin.add(blob(b, [r2, r2, r2], skinMat, [0, 0, 0], 16)); }
 for (const [a, b, r1, r2] of limbs) skin.add(between(a, b, r1, r2, skinMat));
 for (const [p, r] of joints) skin.add(blob(p, [r, r, r], skinMat, [0, 0, 0], 16));
 skin.traverse((o) => o.layers.set(2));
@@ -230,9 +237,9 @@ for (let i = 0; i < 12; i++) { // ribs
 }
 body.add(between([0, 1.38, 0.1], [0, 1.2, 0.105], 0.012, 0.01, boneMat)); // sternum
 for (const s of [1, -1]) {
-  body.add(blob([s * 0.085, 0.965, -0.02], [0.065, 0.055, 0.02], boneMat, [s * -0.5, 0, s * 0.6]));
+  body.add(blob([s * pelvis.wing, 0.965, -0.02], [0.065, 0.055, 0.02], boneMat, [s * -0.5, 0, s * 0.6]));
 }
-body.add(new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.01, 8, 32, Math.PI), boneMat).translateY(0.9).translateZ(0.02).rotateX(Math.PI / 2 + 0.6).rotateZ(Math.PI));
+body.add(new THREE.Mesh(new THREE.TorusGeometry(pelvis.inlet, 0.01, 8, 32, Math.PI), boneMat).translateY(0.9).translateZ(0.02).rotateX(Math.PI / 2 + pelvis.tilt).rotateZ(Math.PI));
 for (const [a, b] of bones) body.add(between(a, b, 0.011, 0.009, boneMat));
 scene.add(body);
 
@@ -283,6 +290,12 @@ const S = {
 };
 try { for (const k of JSON.parse(localStorage.getItem('he-found') || '[]')) S.disc.add(k); } catch {}
 const lmKeys = [...new Set(Object.values(nodes).filter((n) => n.lm).map((n) => n.lm))];
+// A landmark that exists on both sides (eyes, kidneys, ovaries...) is listed once without "Left/Right".
+const lmName = (k) => {
+  const n = Object.values(nodes).filter((x) => x.lm === k);
+  return n.length > 1 ? n[0].name.replace(/^(Left|Right) /, '').replace(/^./, (c) => c.toUpperCase()) : n[0].name;
+};
+const foundCount =() => lmKeys.filter((k) => S.disc.has(k)).length;
 const lmFirst = {}; // landmark key -> first node with it (for teleport)
 for (const n of Object.values(nodes)) if (n.lm && !lmFirst[n.lm]) lmFirst[n.lm] = n;
 
@@ -352,7 +365,7 @@ function discover(n) {
   S.disc.add(n.lm);
   try { localStorage.setItem('he-found', JSON.stringify([...S.disc])); } catch {}
   toast('Discovered: ' + n.name);
-  $('found').textContent = `${S.disc.size}/${lmKeys.length}`;
+  $('found').textContent = `${foundCount()}/${lmKeys.length}`;
 }
 
 let toastT;
@@ -414,7 +427,7 @@ function startRide() {
   S.mode = 'ride'; S.started = true;
   $('map').hidden = true; $('hud').hidden = false;
   orbit.enabled = false;
-  $('found').textContent = `${S.disc.size}/${lmKeys.length}`;
+  $('found').textContent = `${foundCount()}/${lmKeys.length}`;
   canvas.focus();
 }
 
@@ -445,16 +458,22 @@ function exitBody(n) {
 }
 
 function drawMapPanel() {
+  for (const b of document.querySelectorAll('#sex button')) b.classList.toggle('primary', b.dataset.sex === sex);
   $('entries').innerHTML = Object.values(nodes).filter((n) => n.entry).map((n) => `<button data-n="${n.id}">${n.entry}</button>`).join('');
   const found = lmKeys.filter((k) => S.disc.has(k));
   $('lmcount').textContent = `${found.length}/${lmKeys.length}`;
   $('lms').innerHTML = found.length
-    ? found.map((k) => `<button data-n="${lmFirst[k].id}">${lmFirst[k].name.replace(/^(Left|Right) /, '')}</button>`).join('')
+    ? found.map((k) => `<button data-n="${lmFirst[k].id}">${lmName(k)}</button>`).join('')
     : '<span class="none">None yet. Landmarks you pass are added here and you can jump back to them.</span>';
 }
 $('panel').addEventListener('click', (ev) => {
   const b = ev.target.closest('button'); if (!b) return;
   if (b.id === 'resume') return startRide();
+  if (b.dataset.sex) { // rebuild the world for the other body
+    if (b.dataset.sex === sex) return;
+    try { localStorage.setItem('he-sex', b.dataset.sex); } catch {}
+    return location.reload();
+  }
   if (b.dataset.n) teleport(nodes[b.dataset.n]);
 });
 
@@ -560,7 +579,7 @@ function step(dt) {
   headlight.distance = Math.max(0.05, S.e.r * 10);
 
   // fog tint by system
-  const fc = { art: 0x3a0508, pulmV: 0x3a0508, vein: 0x1e0618, pulmA: 0x1e0618, gi: 0x2a0a0c, air: 0x2a1418, bile: 0x141a06, urine: 0x221c06, mem: 0x201418 }[S.e.type];
+  const fc = { art: 0x3a0508, pulmV: 0x3a0508, vein: 0x1e0618, pulmA: 0x1e0618, gi: 0x2a0a0c, air: 0x2a1418, bile: 0x141a06, urine: 0x221c06, mem: 0x201418, repro: 0x24101c }[S.e.type];
   rideFog.color.lerp(new THREE.Color(fc), Math.min(1, dt * 2));
   rideFog.density = THREE.MathUtils.lerp(rideFog.density, 14 / Math.max(0.6, S.e.r * 120), Math.min(1, dt * 2));
 

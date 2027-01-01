@@ -4,8 +4,12 @@
 // Layout follows real topography (liver right, heart apex left, IVC right of
 // aorta, right kidney lower, etc.); shapes are simplified.
 
-export const nodes = {};
-export const edges = [];
+// Builds the whole body for sex 'male' or 'female'. Shared anatomy comes first;
+// reproductive organs, the urethra, pelvis and body outline differ by sex.
+export function buildAnatomy(sex = 'male') {
+const F = sex === 'female';
+const nodes = {};
+const edges = [];
 
 function node(id, p, name, o = {}) {
   nodes[id] = { id, p, name, ...o, edges: [] };
@@ -111,7 +115,7 @@ node('sinus', [0, 1.63, -0.065], 'Dural venous sinuses', { lm: 'sinus', fact: 'C
 
 // ---------------------------------------------------------------- kidneys & bladder
 node('bladder', [0, 0.89, 0.05], 'Urinary bladder', { lm: 'bladder', sr: 0.026, fact: 'Holds about 400–600 mL. Stretch receptors in its wall signal when it is filling.' });
-node('ureth_ext', [0, 0.822, 0.068], 'Urethral opening', { exit: true, entry: 'Urethra' });
+node('ureth_ext', F ? [0, 0.829, 0.06] : [0, 0.775, 0.127], 'Urethral opening', { exit: true, entry: 'Urethra' });
 
 // ================================================================= edges
 const A = 'art', V = 'vein';
@@ -254,7 +258,42 @@ for (const s of [1, -1]) {
   edge(id('glom'), id('pelv'), 'Nephron tubule (filtration)', 'urine', 0.0022, [], { mem: 1 });
   edge(id('pelv'), 'bladder', side + ' ureter', 'urine', 0.003, [[s * 0.045, 0.97, -0.045], [s * 0.04, 0.92, 0.0]]);
 }
-edge('bladder', 'ureth_ext', 'Urethra', 'urine', 0.004, [[0, 0.85, 0.062]]);
+// ---------------------------------------------------------------- reproductive system
+if (F) {
+  // Short female urethra (about 4 cm) straight to the vestibule.
+  edge('bladder', 'ureth_ext', 'Urethra', 'urine', 0.004, [[0, 0.855, 0.058]]);
+  node('vag_ext', [0, 0.826, 0.032], 'Vaginal opening', { exit: true, entry: 'Vagina' });
+  node('cervix', [0, 0.895, -0.008], 'Cervix', { lm: 'cervix', fact: 'The neck of the uterus. Its canal is plugged with mucus that thins around ovulation to let sperm through.' });
+  node('uterus', [0, 0.935, 0.018], 'Uterus', { lm: 'uterus', sr: 0.016, fact: 'A pear-sized muscular organ, about 7–8 cm long, usually tilted forward over the bladder. Its lining (endometrium) rebuilds each menstrual cycle.' });
+  edge('vag_ext', 'cervix', 'Vagina', 'repro', 0.007, [[0, 0.86, 0.012]], { flow: 0 });
+  edge('cervix', 'uterus', 'Cervical canal', 'repro', 0.004, [], { flow: 0 });
+  for (const s of [1, -1]) {
+    const side = s > 0 ? 'Left' : 'Right', L = s > 0 ? 'L' : 'R';
+    node('ovary_' + L, [s * 0.072, 0.912, -0.014], side + ' ovary (fimbriae)', { lm: 'ovary', sr: 0.007, fact: 'The fimbriae of the fallopian tube sweep over the ovary to catch the egg released at ovulation. Fertilisation usually happens in the tube\'s ampulla.' });
+    edge('uterus', 'ovary_' + L, side + ' fallopian tube', 'repro', 0.003, [[s * 0.03, 0.952, 0.02], [s * 0.068, 0.94, 0.004]], { flow: 0 });
+    edge('renA', 'ovary_' + L, side + ' ovarian artery', A, 0.0025, [[s * 0.04, 0.99, -0.045], [s * 0.065, 0.94, -0.03]]);
+    edge('ovary_' + L, s > 0 ? 'renV' : 'ivc_b', side + ' ovarian vein', V, 0.0028, [[s * 0.055, 0.96, -0.04]]);
+    edge('ilA_' + L, 'uterus', side + ' uterine artery', A, 0.0028, [[s * 0.04, 0.915, 0.0]]);
+    edge('uterus', 'ilV_' + L, side + ' uterine vein', V, 0.003, [[s * 0.04, 0.91, -0.012]]);
+  }
+} else {
+  // Long male urethra (about 20 cm): through the prostate, then the penis.
+  node('prostate', [0, 0.857, 0.038], 'Prostate', { lm: 'prostate', sr: 0.01, fact: 'A walnut-sized gland around the urethra below the bladder. It adds fluid to semen, and the ejaculatory ducts open into the urethra inside it.' });
+  node('bulb', [0, 0.835, 0.07], 'Bulb of penis');
+  edge('bladder', 'prostate', 'Prostatic urethra', 'urine', 0.004);
+  edge('prostate', 'bulb', 'Membranous urethra', 'urine', 0.0035);
+  edge('bulb', 'ureth_ext', 'Spongy (penile) urethra', 'urine', 0.0035, [[0, 0.848, 0.1], [0, 0.812, 0.122]]);
+  for (const s of [1, -1]) {
+    const side = s > 0 ? 'Left' : 'Right', L = s > 0 ? 'L' : 'R';
+    node('testis_' + L, [s * 0.022, 0.79, 0.085], side + ' testis', { lm: 'testis', sr: 0.008, fact: 'Sperm are made in the seminiferous tubules, about 70 days from start to finish, at a temperature 2–3 °C below core body temperature.' });
+    node('semves_' + L, [s * 0.026, 0.882, 0.005], side + ' seminal vesicle', { lm: 'semves', fact: 'Seminal vesicles make most of the volume of semen, a fluid rich in fructose that feeds sperm.' });
+    edge('testis_' + L, 'semves_' + L, side + ' epididymis and vas deferens', 'repro', 0.002,
+      [[s * 0.03, 0.81, 0.08], [s * 0.05, 0.87, 0.085], [s * 0.065, 0.92, 0.06], [s * 0.05, 0.92, 0.02]]);
+    edge('semves_' + L, 'prostate', side + ' ejaculatory duct', 'repro', 0.002);
+    edge('renA', 'testis_' + L, side + ' testicular artery', A, 0.0022, [[s * 0.04, 0.99, -0.045], [s * 0.06, 0.9, 0.06], [s * 0.035, 0.82, 0.085]]);
+    edge('testis_' + L, s > 0 ? 'renV' : 'ivc_b', side + ' testicular vein', V, 0.0026, [[s * 0.04, 0.83, 0.088], [s * 0.065, 0.9, 0.055], [s * 0.055, 0.98, -0.04]]);
+  }
+}
 
 // default flow: blood, food, bile and urine move a->b; air breathes in and out.
 for (const e of edges) {
@@ -263,14 +302,9 @@ for (const e of edges) {
   nodes[e.b].edges.push(e);
 }
 
-export const systemOf = {
-  art: 'Arterial blood', vein: 'Venous blood', pulmA: 'Pulmonary circulation (oxygen-poor)',
-  pulmV: 'Pulmonary circulation (oxygen-rich)', gi: 'Digestive tract', air: 'Airway',
-  bile: 'Biliary and pancreatic ducts', urine: 'Urinary tract', mem: 'Exchange membrane',
-};
 
-// Organ shapes: [label, color, position, scale, rotation(z,x,y)]
-export const organs = [
+// Organ shapes: [label, color, position, scale, rotation(z,x,y), kind]
+const organs = [
   ['Brain', 0xffc3d0, [0, 1.668, 0.0], [0.065, 0.055, 0.082], [0, 0, 0], 'brain'],
   ['Cerebellum', 0xffb0c0, [0, 1.612, -0.055], [0.045, 0.025, 0.03], [0, 0.3, 0]],
   ['', 0xffffff, [0.032, 1.62, 0.066], [0.012, 0.012, 0.012], [0, 0, 0]],
@@ -287,32 +321,76 @@ export const organs = [
   ['Gallbladder', 0x7fd05a, [-0.05, 1.062, 0.065], [0.012, 0.025, 0.012], [0.4, 0, 0]],
   ['Bladder', 0xf0d060, [0, 0.89, 0.05], [0.03, 0.028, 0.03], [0, 0, 0]],
 ];
+const REPRO = 0xd98cff;
+if (F) {
+  organs.push(
+    ['Uterus', REPRO, [0, 0.932, 0.018], [0.028, 0.038, 0.02], [0, -0.7, 0]],
+    ['Left ovary', REPRO, [0.072, 0.912, -0.014], [0.014, 0.009, 0.008], [0.3, 0, 0]],
+    ['Right ovary', REPRO, [-0.072, 0.912, -0.014], [0.014, 0.009, 0.008], [-0.3, 0, 0]],
+    ['Vagina', REPRO, [0, 0.862, 0.012], [0.012, 0.04, 0.008], [0, -0.45, 0]],
+    ['Left mammary gland', 0xffd6e0, [0.065, 1.27, 0.095], [0.045, 0.04, 0.03], [0, 0, 0]],
+    ['Right mammary gland', 0xffd6e0, [-0.065, 1.27, 0.095], [0.045, 0.04, 0.03], [0, 0, 0]],
+  );
+} else {
+  organs.push(
+    ['Prostate', REPRO, [0, 0.857, 0.038], [0.02, 0.016, 0.016], [0, 0, 0]],
+    ['Left seminal vesicle', REPRO, [0.026, 0.882, 0.005], [0.018, 0.007, 0.007], [0.5, 0, 0]],
+    ['Right seminal vesicle', REPRO, [-0.026, 0.882, 0.005], [0.018, 0.007, 0.007], [-0.5, 0, 0]],
+    ['Left testis', REPRO, [0.022, 0.79, 0.085], [0.011, 0.02, 0.013], [0, 0, 0]],
+    ['Right testis', REPRO, [-0.022, 0.79, 0.085], [0.011, 0.02, 0.013], [0, 0, 0]],
+  );
+}
 
-// Skin silhouette pieces
-export const torsoProfile = [ // y, half-width, half-depth, z-centre
+// Skin silhouette: [y, half-width, half-depth, z-centre]. The female outline
+// has narrower shoulders and waist and wider hips; the male is the reverse.
+const torsoProfile = F ? [
+  [0.8, 0.02, 0.02, 0], [0.83, 0.13, 0.095, 0], [0.88, 0.182, 0.115, -0.01], [0.95, 0.172, 0.108, -0.005],
+  [1.02, 0.14, 0.098, 0.005], [1.08, 0.128, 0.095, 0.01], [1.15, 0.138, 0.105, 0.01], [1.25, 0.152, 0.115, 0.01],
+  [1.35, 0.162, 0.11, 0.0], [1.42, 0.17, 0.09, -0.01], [1.455, 0.11, 0.065, -0.01], [1.47, 0.055, 0.05, 0.0],
+  [1.53, 0.05, 0.05, 0.01], [1.55, 0.047, 0.047, 0.01],
+] : [
   [0.8, 0.02, 0.02, 0], [0.83, 0.12, 0.09, 0], [0.88, 0.17, 0.11, -0.005], [0.95, 0.165, 0.105, 0],
   [1.02, 0.145, 0.1, 0.005], [1.08, 0.14, 0.1, 0.01], [1.15, 0.15, 0.11, 0.01], [1.25, 0.165, 0.12, 0.01],
   [1.35, 0.175, 0.115, 0.0], [1.42, 0.18, 0.095, -0.01], [1.455, 0.12, 0.07, -0.01], [1.47, 0.06, 0.055, 0.0],
   [1.53, 0.055, 0.055, 0.01], [1.55, 0.05, 0.05, 0.01],
 ];
-export const limbs = []; // [from, to, r1, r2]
-export const joints = []; // [pos, r]
+const skinBlobs = F // [pos, scale]
+  ? [[[0.068, 1.262, 0.1], [0.058, 0.052, 0.05]], [[-0.068, 1.262, 0.1], [0.058, 0.052, 0.05]]]
+  : [[[0, 0.798, 0.082], [0.032, 0.034, 0.03]]];
+const skinRods = F ? [] : [[[0, 0.848, 0.095], [0, 0.772, 0.127], 0.015, 0.014]];
+
+const limbs = []; // [from, to, r1, r2]
+const joints = []; // [pos, r]
 for (const s of [1, -1]) {
   const sh = [s * 0.18, 1.43, 0], el = [s * 0.245, 1.13, 0.005], wr = [s * 0.29, 0.87, 0.025];
   const hip = [s * 0.09, 0.87, 0], kn = [s * 0.095, 0.48, 0], an = [s * 0.09, 0.08, -0.01];
-  limbs.push([sh, el, 0.045, 0.036], [el, wr, 0.036, 0.026], [hip, kn, 0.075, 0.05], [kn, an, 0.05, 0.03]);
-  joints.push([sh, 0.045], [el, 0.036], [wr, 0.026], [kn, 0.05], [an, 0.03]);
+  limbs.push([sh, el, F ? 0.04 : 0.045, 0.034], [el, wr, F ? 0.033 : 0.036, 0.025], [hip, kn, F ? 0.08 : 0.075, 0.05], [kn, an, 0.05, 0.03]);
+  joints.push([sh, F ? 0.04 : 0.045], [el, 0.035], [wr, 0.025], [kn, 0.05], [an, 0.03]);
 }
-export const bones = []; // thin limb bones
+const bones = []; // thin limb bones
 for (const s of [1, -1]) {
   bones.push([[s * 0.18, 1.42, -0.01], [s * 0.245, 1.135, 0.0]], [[s * 0.245, 1.125, 0.0], [s * 0.29, 0.875, 0.02]],
     [[s * 0.085, 0.9, 0.0], [s * 0.095, 0.49, 0.0]], [[s * 0.095, 0.47, 0.0], [s * 0.09, 0.09, -0.01]],
     [[s * 0.02, 1.415, 0.05], [s * 0.16, 1.445, 0.0]]); // clavicle
 }
+// The female pelvis is wider with a rounder, larger inlet (for childbirth).
+const pelvis = F ? { wing: 0.095, inlet: 0.085, tilt: 0.75 } : { wing: 0.085, inlet: 0.072, tilt: 0.6 };
 
 // In-place labels shown on the body map
-export const labels = [
+const labels = [
   ['Brain', [0, 1.74, 0]], ['Heart', [0.03, 1.235, 0.11]], ['Lungs', [0.16, 1.32, 0]], ['Liver', [-0.16, 1.12, 0.03]],
   ['Stomach', [0.13, 1.08, 0.05]], ['Small intestine', [0.0, 0.96, 0.1]], ['Colon', [-0.14, 0.99, 0.05]],
   ['Kidneys', [0.13, 1.02, -0.06]], ['Bladder', [0, 0.86, 0.09]], ['Trachea', [-0.05, 1.4, 0.03]], ['Aorta', [0.06, 1.37, 0.0]],
+  ...(F ? [['Uterus', [0.06, 0.95, 0.06]], ['Ovaries', [-0.13, 0.91, -0.01]]]
+        : [['Prostate', [0.07, 0.855, 0.05]], ['Testes', [0.07, 0.79, 0.09]]]),
 ];
+
+return { sex, nodes, edges, organs, torsoProfile, skinBlobs, skinRods, limbs, joints, bones, pelvis, labels };
+}
+
+export const systemOf = {
+  art: 'Arterial blood', vein: 'Venous blood', pulmA: 'Pulmonary circulation (oxygen-poor)',
+  pulmV: 'Pulmonary circulation (oxygen-rich)', gi: 'Digestive tract', air: 'Airway',
+  bile: 'Biliary and pancreatic ducts', urine: 'Urinary tract', mem: 'Exchange membrane',
+  repro: 'Reproductive tract',
+};
