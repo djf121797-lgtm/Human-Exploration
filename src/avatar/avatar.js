@@ -78,10 +78,12 @@ $('slots').addEventListener('click', (e) => {
 $('consent').addEventListener('change', refresh);
 
 // ------------------------------------------------------------------ cut-out editor
-const ed = { view: null, tool: 'box', drag: null, lastFocus: null };
+const ed = { view: null, tool: 'box', drag: null, pan: null, hover: null, space: false, zoom: 1, px: 0, py: 0, lastFocus: null };
 const edCv = $('ed-cv');
+const MAX_ZOOM = 16;
 function openEditor(view) {
   ed.view = view; ed.lastFocus = document.activeElement;
+  ed.zoom = 1; ed.px = ed.py = 0;
   $('ed-title').textContent = 'Cut-out: ' + LABEL[view];
   $('editor').hidden = false;
   $('ed-done').focus();
@@ -92,11 +94,27 @@ function closeEditor() {
   drawSlot(ed.view); refresh();
   ed.view = null; ed.lastFocus?.focus();
 }
-// where the photo sits on the editor canvas, in CSS pixels
+// where the photo sits on the editor canvas, in CSS pixels (fit × zoom, plus pan)
 function layout() {
   const img = photos[ed.view], W = edCv.clientWidth, H = edCv.clientHeight, pad = 12;
-  const s = Math.min((W - 2 * pad) / img.width, (H - 2 * pad) / img.height);
-  return { s, x: (W - img.width * s) / 2, y: (H - img.height * s) / 2, w: img.width * s, h: img.height * s };
+  const s = Math.min((W - 2 * pad) / img.width, (H - 2 * pad) / img.height) * ed.zoom;
+  return { s, x: (W - img.width * s) / 2 + ed.px, y: (H - img.height * s) / 2 + ed.py, w: img.width * s, h: img.height * s };
+}
+// zoom by a factor, keeping the photo point under (mx, my) where it is
+function zoomAt(factor, mx, my) {
+  const before = layout(), z = Math.min(MAX_ZOOM, Math.max(1, ed.zoom * factor));
+  const u = (mx - before.x) / before.w, v = (my - before.y) / before.h;
+  ed.zoom = z;
+  if (z === 1) { ed.px = ed.py = 0; } else {
+    const after = layout();
+    ed.px += mx - (after.x + u * after.w); ed.py += my - (after.y + v * after.h);
+  }
+  clampPan(); drawEditor();
+}
+function clampPan() { // keep at least part of the photo on screen
+  const L = layout(), W = edCv.clientWidth, H = edCv.clientHeight, m = 60;
+  if (L.x > W - m) ed.px -= L.x - (W - m); if (L.x + L.w < m) ed.px += m - (L.x + L.w);
+  if (L.y > H - m) ed.py -= L.y - (H - m); if (L.y + L.h < m) ed.py += m - (L.y + L.h);
 }
 function drawEditor() {
   if (!ed.view) return;
@@ -105,8 +123,9 @@ function drawEditor() {
   const g = edCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
   const L = layout(), S = segs[ed.view], E = edits[ed.view];
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
   g.drawImage(photos[ed.view], L.x, L.y, L.w, L.h);
-  if (S) g.drawImage(tint(S), L.x, L.y, L.w, L.h);
+  if (S) { g.imageSmoothingEnabled = ed.zoom < 2; g.drawImage(tint(S), L.x, L.y, L.w, L.h); g.imageSmoothingEnabled = true; } // crisp mask pixels when zoomed
   const r = ed.drag?.rect || E.rect;
   g.setLineDash([8, 6]); g.lineWidth = 2; g.strokeStyle = '#5ff2e0';
   g.strokeRect(L.x + r.x0 * L.w, L.y + r.y0 * L.h, (r.x1 - r.x0) * L.w, (r.y1 - r.y0) * L.h);
@@ -119,30 +138,53 @@ function drawEditor() {
     if (st.pts.length === 1) g.lineTo(L.x + st.pts[0][0] * L.w + 0.1, L.y + st.pts[0][1] * L.h);
     g.stroke();
   }
+  if (ed.hover && ed.tool !== 'box' && !ed.pan && !ed.space) { // brush outline
+    const rad = +$('ed-size').value / 2;
+    g.lineWidth = 1.5; g.strokeStyle = '#000'; g.beginPath(); g.arc(ed.hover[0], ed.hover[1], rad + 1, 0, 7); g.stroke();
+    g.strokeStyle = ed.tool === 'keep' ? '#50ff8c' : '#ff506e'; g.beginPath(); g.arc(ed.hover[0], ed.hover[1], rad, 0, 7); g.stroke();
+  }
+  $('ed-zoom').textContent = Math.round(ed.zoom * 100) + '%';
+  edCv.classList.toggle('brush', ed.tool !== 'box' && !ed.space && !ed.pan);
+  edCv.classList.toggle('panning', !!ed.pan || ed.space);
 }
-new ResizeObserver(drawEditor).observe(edCv);
-const frac = (e) => { const L = layout(), b = edCv.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - b.left - L.x) / L.w)), Math.min(1, Math.max(0, (e.clientY - b.top - L.y) / L.h))]; };
+new ResizeObserver(() => { if (ed.view) { clampPan(); drawEditor(); } }).observe(edCv);
+const local = (e) => { const b = edCv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+const frac = (e) => { const L = layout(), [mx, my] = local(e); return [Math.min(1, Math.max(0, (mx - L.x) / L.w)), Math.min(1, Math.max(0, (my - L.y) / L.h))]; };
+edCv.addEventListener('contextmenu', (e) => e.preventDefault());
+edCv.addEventListener('wheel', (e) => {
+  if (!ed.view) return;
+  e.preventDefault();
+  const [mx, my] = local(e);
+  zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)), mx, my);
+}, { passive: false });
 edCv.addEventListener('pointerdown', (e) => {
   if (!ed.view) return;
   edCv.setPointerCapture(e.pointerId);
+  if (e.button === 1 || e.button === 2 || ed.space) { ed.pan = { at: local(e), px: ed.px, py: ed.py }; drawEditor(); return; }
+  if (e.button !== 0) return;
   const p = frac(e);
   if (ed.tool === 'box') ed.drag = { start: p, rect: { x0: p[0], y0: p[1], x1: p[0], y1: p[1] } };
   else ed.drag = { stroke: { mode: ed.tool, r: +$('ed-size').value / 2 / layout().h, pts: [p] } };
   drawEditor();
 });
 edCv.addEventListener('pointermove', (e) => {
-  if (!ed.drag) return;
-  const p = frac(e);
-  if (ed.drag.rect) { const s = ed.drag.start; ed.drag.rect = { x0: Math.min(s[0], p[0]), y0: Math.min(s[1], p[1]), x1: Math.max(s[0], p[0]), y1: Math.max(s[1], p[1]) }; }
-  else ed.drag.stroke.pts.push(p);
+  ed.hover = local(e);
+  if (ed.pan) { const [mx, my] = local(e); ed.px = ed.pan.px + mx - ed.pan.at[0]; ed.py = ed.pan.py + my - ed.pan.at[1]; clampPan(); drawEditor(); return; }
+  if (ed.drag) {
+    const p = frac(e);
+    if (ed.drag.rect) { const s = ed.drag.start; ed.drag.rect = { x0: Math.min(s[0], p[0]), y0: Math.min(s[1], p[1]), x1: Math.max(s[0], p[0]), y1: Math.max(s[1], p[1]) }; }
+    else ed.drag.stroke.pts.push(p);
+  }
   drawEditor();
 });
+edCv.addEventListener('pointerleave', () => { ed.hover = null; drawEditor(); });
 edCv.addEventListener('pointerup', () => {
+  if (ed.pan) { ed.pan = null; drawEditor(); return; }
   const d = ed.drag; ed.drag = null;
   if (!d) return;
   const E = edits[ed.view];
   if (d.rect) {
-    if (d.rect.x1 - d.rect.x0 < 0.03 || d.rect.y1 - d.rect.y0 < 0.03) { drawEditor(); return; } // a click, not a box
+    if ((d.rect.x1 - d.rect.x0) * layout().w < 20 || (d.rect.y1 - d.rect.y0) * layout().h < 20) { drawEditor(); return; } // a click, not a box
     history[ed.view].push(JSON.stringify(E)); E.rect = d.rect;
   } else { history[ed.view].push(JSON.stringify(E)); E.strokes.push(d.stroke); }
   update();
@@ -157,9 +199,13 @@ function update() {
     drawEditor();
   }, 20);
 }
+const centre = () => [edCv.clientWidth / 2, edCv.clientHeight / 2];
 $('editor').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.tool) { ed.tool = b.dataset.tool; for (const x of document.querySelectorAll('[data-tool]')) x.classList.toggle('on', x === b); }
+  if (b.dataset.tool) { ed.tool = b.dataset.tool; for (const x of document.querySelectorAll('[data-tool]')) x.classList.toggle('on', x === b); drawEditor(); }
+  if (b.id === 'ed-zin') zoomAt(1.5, ...centre());
+  if (b.id === 'ed-zout') zoomAt(1 / 1.5, ...centre());
+  if (b.id === 'ed-fit') { ed.zoom = 1; ed.px = ed.py = 0; drawEditor(); }
   if (b.id === 'ed-undo' && history[ed.view].length) { edits[ed.view] = JSON.parse(history[ed.view].pop()); update(); }
   if (b.id === 'ed-reset') { history[ed.view].push(JSON.stringify(edits[ed.view])); edits[ed.view] = freshEdits(); update(); }
   if (b.id === 'ed-done') closeEditor();
@@ -167,11 +213,19 @@ $('editor').addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (!ed.view) return;
   if (e.key === 'Escape') closeEditor();
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $('ed-undo').click(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $('ed-undo').click(); return; }
+  if (e.key === ' ' && !e.repeat) { e.preventDefault(); ed.space = true; drawEditor(); }
   if (e.key === 'b') $('editor').querySelector('[data-tool=box]').click();
   if (e.key === 'k') $('editor').querySelector('[data-tool=keep]').click();
   if (e.key === 'r') $('editor').querySelector('[data-tool=remove]').click();
+  if (e.key === '+' || e.key === '=') zoomAt(1.5, ...(ed.hover || centre()));
+  if (e.key === '-' || e.key === '_') zoomAt(1 / 1.5, ...(ed.hover || centre()));
+  if (e.key === '0') $('ed-fit').click();
+  if (e.key === '[') { $('ed-size').value = +$('ed-size').value - 4; drawEditor(); }
+  if (e.key === ']') { $('ed-size').value = +$('ed-size').value + 4; drawEditor(); }
 });
+document.addEventListener('keyup', (e) => { if (e.key === ' ' && ed.view) { e.preventDefault(); ed.space = false; drawEditor(); } });
+$('ed-size').addEventListener('input', drawEditor);
 
 function refresh() {
   const ready = VIEWS.every((v) => segs[v]) && $('consent').checked;
@@ -271,7 +325,7 @@ window.AV = {
   generate, get result() { return result; },
   agree: () => { $('consent').checked = true; refresh(); },
   edit: (view, e) => { edits[view] = { ...edits[view], ...e }; resegment(view); },
-  openEditor, get segs() { return segs; },
+  openEditor, get segs() { return segs; }, zoomAt, get ed() { return ed; },
   turn: (deg) => { const H = +$('height').value / 100, d = H * 2.4, a = (deg * Math.PI) / 180; cam.position.set(Math.sin(a) * d, H * 0.6, Math.cos(a) * d); orbit.target.set(0, H * 0.52, 0); },
 };
 refresh();

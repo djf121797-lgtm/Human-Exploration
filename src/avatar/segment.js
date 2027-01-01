@@ -17,9 +17,9 @@
 export const DEFAULT_RECT = { x0: 0.08, y0: 0.005, x1: 0.92, y1: 0.995 };
 const K = 5;
 
-export function segment(img, { rect = DEFAULT_RECT, strokes = [], workH = 600, cache = {} } = {}) {
-  const key = JSON.stringify(rect) + workH;
-  if (cache.img !== img || cache.key !== key) Object.assign(cache, { img, key, auto: autoCut(img, rect, workH) });
+export function segment(img, { rect = DEFAULT_RECT, strokes = [], workH = 600, paintH = 1200, cache = {} } = {}) {
+  const key = JSON.stringify(rect) + workH + '/' + paintH;
+  if (cache.img !== img || cache.key !== key) Object.assign(cache, { img, key, auto: upscale(autoCut(img, rect, workH), img, paintH) });
   const { w, h, k } = cache.auto, m = cache.auto.mask.slice(), N = w * h;
   const T = paint(w, h, strokes);
   for (let p = 0; p < N; p++) if (T[p] === 1) m[p] = 1; else if (T[p] === 3) m[p] = 0;
@@ -27,6 +27,24 @@ export function segment(img, { rect = DEFAULT_RECT, strokes = [], workH = 600, c
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (m[y * w + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   if (x1 < 0) throw new Error('No person found. Open "Edit cut-out" and draw a box around the person.');
   return { mask: m, w, h, k, img, bbox: { x0, y0, x1, y1 }, rect, strokes };
+}
+
+// The automatic cut-out runs at a modest size for speed; brushing needs finer pixels
+// when zoomed in, so its mask is scaled up smoothly (edges interpolated, then cut at 50%).
+function upscale(a, img, paintH) {
+  const k = Math.min(1, paintH / img.height);
+  const w = Math.max(8, Math.round(img.width * k)), h = Math.max(8, Math.round(img.height * k));
+  if (h <= a.h) return a;
+  const src = new OffscreenCanvas(a.w, a.h), sg = src.getContext('2d');
+  const id = new ImageData(a.w, a.h);
+  for (let p = 0; p < a.mask.length; p++) id.data[p * 4 + 3] = a.mask[p] ? 255 : 0;
+  sg.putImageData(id, 0, 0);
+  const dst = new OffscreenCanvas(w, h), dg = dst.getContext('2d', { willReadFrequently: true });
+  dg.imageSmoothingQuality = 'high';
+  dg.drawImage(src, 0, 0, w, h);
+  const d = dg.getImageData(0, 0, w, h).data, mask = new Uint8Array(w * h);
+  for (let p = 0; p < mask.length; p++) mask[p] = d[p * 4 + 3] >= 128 ? 1 : 0;
+  return { mask, w, h, k };
 }
 
 function autoCut(img, rect, workH) {

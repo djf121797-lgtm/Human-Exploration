@@ -65,3 +65,6 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .ed-stage { position: relative; min-height: 0; }
 #ed-cv { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
 .ed-help { margin: 0; padding: 8px 16px 12px; color: var(--dim); font-size: 13px; }
+#ed-zoom { color: var(--dim); font-size: 14px; min-width: 48px; font-variant-numeric: tabular-nums; }
+#ed-cv.panning { cursor: grabbing; }
+#ed-cv.brush { cursor: none; }
