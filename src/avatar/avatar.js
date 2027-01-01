@@ -164,7 +164,7 @@ edCv.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const p = frac(e);
   if (ed.tool === 'box') ed.drag = { start: p, rect: { x0: p[0], y0: p[1], x1: p[0], y1: p[1] } };
-  else ed.drag = { stroke: { mode: ed.tool, r: +$('ed-size').value / 2 / layout().h, pts: [p] } };
+  else ed.drag = { stroke: { mode: ed.tool, r: +$('ed-size').value / 2 / layout().h, pts: [p], smart: $('ed-smart').checked } };
   drawEditor();
 });
 edCv.addEventListener('pointermove', (e) => {
@@ -218,6 +218,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'b') $('editor').querySelector('[data-tool=box]').click();
   if (e.key === 'k') $('editor').querySelector('[data-tool=keep]').click();
   if (e.key === 'r') $('editor').querySelector('[data-tool=remove]').click();
+  if (e.key === 'e') $('ed-smart').click();
   if (e.key === '+' || e.key === '=') zoomAt(1.5, ...(ed.hover || centre()));
   if (e.key === '-' || e.key === '_') zoomAt(1 / 1.5, ...(ed.hover || centre()));
   if (e.key === '0') $('ed-fit').click();

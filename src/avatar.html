@@ -65,6 +65,7 @@
     <div class="seg" role="group" aria-label="Tool">
       <button data-tool="box" class="on">Box</button><button data-tool="keep">Keep brush</button><button data-tool="remove">Remove brush</button>
     </div>
+    <label class="ed-smart" title="Paint only what matches the colour under the brush centre (shortcut: E)"><input id="ed-smart" type="checkbox" checked> Snap to edges</label>
     <label class="ed-size">Brush size <input id="ed-size" type="range" min="4" max="90" value="22"></label>
     <div class="seg" role="group" aria-label="Zoom">
       <button id="ed-zout" aria-label="Zoom out">−</button><button id="ed-fit">Fit</button><button id="ed-zin" aria-label="Zoom in">+</button>
@@ -76,7 +77,7 @@
     <button id="ed-done" class="done">Done</button>
   </div>
   <div class="ed-stage"><canvas id="ed-cv"></canvas></div>
-  <p class="ed-help"><b>Box:</b> drag a rectangle around the person; everything outside it is background. <b>Keep brush:</b> paint over parts of the person that were cut off. <b>Remove brush:</b> paint over background that was kept. The darkened area is what the app treats as background. <b>Zoom:</b> scroll (or + / −, 0 to fit). <b>Pan:</b> right-drag, middle-drag, or hold Space and drag.</p>
+  <p class="ed-help"><b>Box:</b> drag a rectangle around the person; everything outside it is background. <b>Keep brush:</b> paint over parts of the person that were cut off. <b>Remove brush:</b> paint over background that was kept. <b>Snap to edges</b> (E): a brush stroke only paints what matches the colour under the brush centre, so you can use a big brush right along the body's edge. The darkened area is what the app treats as background. <b>Zoom:</b> scroll (or + / −, 0 to fit). <b>Pan:</b> right-drag, middle-drag, or hold Space and drag.</p>
 </div>
 
 <script type="module" src="avatar/avatar.js"></script>

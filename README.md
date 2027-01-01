@@ -26,11 +26,11 @@ Open the body map and choose **Build a textured 3D model of someone from four ph
 Everything runs locally, with no AI service or upload:
 
 1. **First cut-out.** Each photo is cut out from its background, which can be an ordinary room: colour models for the person and the background are fitted and refined with edge-aware smoothing (GrabCut-style). Transparent PNGs are used as-is.
-2. **Body fit.** A real human body (the BodyParts3D skin, the same one the game uses) is posed (arms, forearms, legs, overall build) and then reshaped so its outline matches the cut-outs from all four directions. The crotch and neck heights are measured from the front photo.
+2. **Body fit.** A real human body (the BodyParts3D skin, the same one the game uses) is posed (arms, forearms, legs, overall build) and then reshaped so its outline matches the cut-outs from all four directions. The crotch and neck heights are measured from the front photo. The genitals are real geometry, sized and angled to match the person's side-view outlines.
 3. **Automatic correction.** The posed body tells the app where a person can and can't be, so each photo is cut out again with that shape as a guide: furniture, sheets and wall behind the person are dropped without any brushing. The body is then fitted again to the corrected cut-outs.
 4. **Blended texture.** All four photos are projected onto the body on the GPU and blended by how directly each camera faces the surface, whether something is in the way, and how far from the cut-out's edge each pixel is; brightness differences between photos are evened out. The result is one 4096×4096 texture.
 
-**Edit cut-out** still opens an editor if a photo needs help: the box drives the automatic cut-out, and the keep / remove brushes paint exactly where you brush, with zoom, pan and undo.
+**Edit cut-out** still opens an editor if a photo needs help: the box drives the automatic cut-out, and the keep / remove brushes paint only where you brush, with zoom, pan and undo. With **Snap to edges** on (E), a stroke only paints what matches the colour under the brush centre, so a big brush can run right along the body's edge.
 
 Limits of this method: the shape comes from the outlines in four photos plus a template body, so fine detail the outlines can't show (face shape, hands, the inside of concave areas) comes from the template, and the colours are only as even as the lighting in the photos. Best results come from an A-pose, even lighting and a distant, zoomed-in camera.
 

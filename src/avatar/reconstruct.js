@@ -33,6 +33,6 @@ export async function reconstruct(segs, opts, progress = () => {}) {
   return {
     ...tex,
     segs,
-    stats: { triangles: fit.idx.length / 3, vertices: fit.pos.length / 3, overlap: fit.overlap, pose: fit.pose },
+    stats: { triangles: fit.idx.length / 3, vertices: fit.pos.length / 3, overlap: fit.overlap, pose: fit.pose, genital: fit.genital },
   };
 }

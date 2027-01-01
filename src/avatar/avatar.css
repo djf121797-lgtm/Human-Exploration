@@ -59,7 +59,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .ed-bar strong { font-size: 17px; margin-right: 6px; }
 .seg { display: flex; gap: 4px; }
 .seg button.on, #ed-undo.on { border-color: var(--acc); color: var(--acc); }
-.ed-size { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--dim); }
+.ed-size, .ed-smart { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--dim); white-space: nowrap; }
 #ed-status { color: var(--dim); font-size: 14px; min-width: 90px; }
 .done { margin-left: auto; background: var(--acc); color: #001a17; border-color: var(--acc); font-weight: 600; padding: 7px 20px; }
 .ed-stage { position: relative; min-height: 0; }
