@@ -30,7 +30,7 @@ export async function reconstruct(views, opts, progress = () => {}) {
       if (seg) next[i].seg = seg;
     }
     progress('Fitting again to the refined cut-outs…'); await tick();
-    fit = await fitBody(next.map(({ dropped, fit: _f, ...v }) => v), height, progress, { refineYaw: video });
+    fit = await fitBody(next.map(({ dropped, fit: _f, ...v }) => v), height, progress, { refineYaw: video, solveYaw: video, yawMesh: video ? fit.prior : null });
   }
   progress('Blending the photos into one texture…'); await tick();
   const tex = await bake(fit, renderer);

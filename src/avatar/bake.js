@@ -68,16 +68,23 @@ function bakeFS(NV) {
   for (let i = 0; i < NV; i++) body += `
   {
     vec4 A = vA[${i}]; vec4 B = vB[${i}];
-    float u = A.x + dot(vP, vU[${i}]) / A.y, w = A.z - vP.y / A.y;
+    vec3 Q = vQ${i}; // this spot on the body as it was posed in this frame
+    float u = A.x + dot(Q, vU[${i}]) / A.y, w = A.z - Q.y / A.y;
     vec2 dv = texture2D(dv${i}, vec2(u / B.y, 1.0 - w / B.z)).rg;
-    float nd = dot(n, vDir[${i}]);
-    float vis = step(dv.r - 0.012, dot(vP, vDir[${i}]));
+    vec3 fq = cross(dFdx(Q), dFdy(Q));
+    vec3 nq = length(fq) > 1e-12 && fok ? normalize(n + normalize(fq) - f0) : n; // normal turned with the limb
+    float nd = dot(nq, vDir[${i}]);
+    // the face's template geometry doesn't match the person's (eye sockets, brow), so it
+    // is allowed a looser depth check there
+    float vis = step(dv.r - mix(0.012, 0.05, sharp), dot(Q, vDir[${i}]));
     float edge = smoothstep(0.5, B.w, dv.g);
     vec2 rel = vec2((u - vCrop[${i}].x) / vCrop[${i}].z, (w - vCrop[${i}].y) / vCrop[${i}].w);
     vec3 col = texture2D(atlas, vCell[${i}].xy + clamp(rel, 0.0, 1.0) * vCell[${i}].zw).rgb * vGain[${i}];
     float wt = pow(max(nd, 0.0), 9.0) * vis * edge; // sharp: the frame facing a spot most squarely dominates
-    C[${i}] = col; Wv[${i}] = wt;
-    acc += col * wt; wsum += wt;
+    // the front frame owns the face's whole front half, depth check or not (the
+    // template's eye sockets and brow would otherwise hand spots to other frames)
+    if (${i} == anchorView && vAnc > 0.0) { float own = vAnc * smoothstep(-0.05, 0.2, nd); wt = mix(wt, 1e4 * max(nd, 0.02) * edge, own); }
+    C[${i}] = col; Wv[${i}] = wt; wmax = max(wmax, wt);
     float fb = max(nd, 0.0) * (0.2 + 0.8 * vis) * (0.05 + 0.95 * edge); // fallback: still avoid cut-out edges
     if (fb > bestW) { bestW = fb; best = col; }
   }`;
@@ -85,12 +92,20 @@ function bakeFS(NV) {
   return `
 uniform sampler2D atlas, ${samplers};
 uniform vec4 vA[${NV}]; uniform vec4 vB[${NV}]; uniform vec3 vU[${NV}]; uniform vec3 vDir[${NV}]; uniform vec4 vCrop[${NV}]; uniform vec4 vCell[${NV}]; uniform vec3 vGain[${NV}];
-varying vec3 vP; varying vec3 vN;
+uniform int anchorView; varying float vAnc;
+varying vec3 vP; varying vec3 vN; ${Array.from({ length: NV }, (_, i) => `varying vec3 vQ${i};`).join(' ')}
 void main() {
-  vec3 n = normalize(vN), acc = vec3(0.0), best = vec3(0.5); float wsum = 0.0, bestW = -1.0;
+  // the normal's length carries how "sharp" this spot is (1 = take the best frame only)
+  float sharp = clamp(length(vN) - 1.0, 0.0, 1.0);
+  vec3 n = normalize(vN), acc = vec3(0.0), best = vec3(0.5); float wsum = 0.0, bestW = -1.0, wmax = 0.0;
+  vec3 f0r = cross(dFdx(vP), dFdy(vP)); bool fok = length(f0r) > 1e-12; vec3 f0 = fok ? normalize(f0r) : vec3(0.0);
   vec3 C[${NV}]; float Wv[${NV}];
   ${body}
-  if (wsum <= 0.002) { gl_FragColor = vec4(clamp(best, 0.0, 1.0), 1.0); return; }
+  if (wmax <= 0.002) { gl_FragColor = vec4(clamp(best, 0.0, 1.0), 1.0); return; }
+  // where the look can't be tracked between frames, frames that face the spot less
+  // squarely than the best one fade out fast
+  float ex = 200.0 * sharp + 0.001; // near-hard choice; (pow(0, 0) is undefined in GLSL)
+  ${Array.from({ length: NV }, (_, i) => `Wv[${i}] *= pow(Wv[${i}] / wmax, ex); acc += C[${i}] * Wv[${i}]; wsum += Wv[${i}];`).join('\n  ')}
   // Robust blend: down-weight colours that disagree with the others (a bit of room
   // caught in one frame's cut-out, a highlight, a frame where an arm moved).
   vec3 m = acc / wsum;
@@ -102,8 +117,9 @@ void main() {
   gl_FragColor = vec4(clamp(m, 0.0, 1.0), 1.0);
 }`;
 }
-const bakeVS = `varying vec3 vP; varying vec3 vN;
-void main() { vP = position; vN = normal; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); }`;
+const bakeVS = (NV) => `varying vec3 vP; varying vec3 vN; attribute float anc; varying float vAnc;
+${Array.from({ length: NV }, (_, i) => `attribute vec3 p${i}; varying vec3 vQ${i};`).join('\n')}
+void main() { vP = position; vN = normal; vAnc = anc; ${Array.from({ length: NV }, (_, i) => `vQ${i} = p${i};`).join(' ')} gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); }`;
 const dilateFS = `
 uniform sampler2D src; uniform vec2 texel; varying vec2 vUv;
 void main() {
@@ -140,6 +156,7 @@ export async function bake(fit, renderer, size = 4096) {
   // the body sit close together in the texture: when a viewer shrinks the texture
   // (mipmaps), neighbouring texels then hold similar colours instead of random ones.
   const positions = new Float32Array(T * 9), nrm = new Float32Array(T * 9), uvs = new Float32Array(T * 6);
+  const meshes = use.map((i) => fit.views[i].pos || pos), vpos = use.map(() => new Float32Array(T * 9)), bn = new Float32Array(T * 9);
   const cells = Math.ceil(Math.sqrt(Math.ceil(T / 2))), c = size / cells, p = 1.0, q = 1.6;
   const spread3 = (v) => { v &= 1023; v = (v | (v << 16)) & 0x030000ff; v = (v | (v << 8)) & 0x0300f00f; v = (v | (v << 4)) & 0x030c30c3; return (v | (v << 2)) & 0x09249249; };
   const order = new Uint32Array(T).map((_, i) => i), key = new Float64Array(T);
@@ -162,12 +179,19 @@ export async function bake(fit, renderer, size = 4096) {
       const v = idx[t * 3 + e];
       positions.set([pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]], t * 9 + e * 3);
       nrm.set([normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]], t * 9 + e * 3);
+      const sk = 1 + (fit.sharp ? fit.sharp[v] : 0);
+      bn.set([normals[v * 3] * sk, normals[v * 3 + 1] * sk, normals[v * 3 + 2] * sk], t * 9 + e * 3);
+      for (let j = 0; j < NV; j++) vpos[j].set([meshes[j][v * 3], meshes[j][v * 3 + 1], meshes[j][v * 3 + 2]], t * 9 + e * 3);
       uvs[t * 6 + e * 2] = corners[e][0] / size; uvs[t * 6 + e * 2 + 1] = corners[e][1] / size;
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(bn, 3));
+  const ancA = new Float32Array(T * 3);
+  if (fit.anchor) for (let t = 0; t < T; t++) for (let e = 0; e < 3; e++) ancA[t * 3 + e] = fit.anchor[idx[t * 3 + e]];
+  geo.setAttribute('anc', new THREE.BufferAttribute(ancA, 1));
+  const vattr = vpos.map((a, j) => { const at = new THREE.BufferAttribute(a, 3); geo.setAttribute('p' + j, at); return at; });
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 
   // per-view inputs
@@ -179,6 +203,11 @@ export async function bake(fit, renderer, size = 4096) {
   const prevTarget = renderer.getRenderTarget(), prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
   const disposables = [geo];
   const uni = { vA: { value: [] }, vB: { value: [] }, vU: { value: [] }, vDir: { value: [] }, vCrop: { value: [] }, vCell: { value: [] }, vGain: { value: gains } };
+  // the frame that faces the person most squarely from the front (well-fitting ones preferred)
+  const wrapD = (d) => Math.abs(((((d + 180) % 360) + 360) % 360) - 180);
+  let anchorView = 0, bestA = Infinity;
+  use.forEach((i, j) => { const s = wrapD(fit.views[i].cam.yaw) - 40 * (fit.views[i].fit ?? 0); if (s < bestA) { bestA = s; anchorView = j; } });
+  uni.anchorView = { value: anchorView };
   // photo atlas: 2×2 cells for four photos, 4×3 for up to 12 frames
   const AS = 4096, cols = NV <= 4 ? 2 : 4, rows = NV <= 4 ? 2 : 3, cw = Math.floor(AS / cols), ch = Math.floor(AS / rows);
   const atlas = new OffscreenCanvas(AS, AS), atg = atlas.getContext('2d');
@@ -192,7 +221,8 @@ export async function bake(fit, renderer, size = 4096) {
     const dw = Math.round(S.w / 2), dh = Math.round(S.h / 2);
     const rt = new THREE.WebGLRenderTarget(dw, dh, { type: THREE.FloatType, depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     const dm = new THREE.ShaderMaterial({ vertexShader: depthVS, fragmentShader: depthFS, side: THREE.DoubleSide, uniforms: { A: { value: A }, B: { value: B }, U: { value: U }, dir: { value: D } } });
-    const sc = new THREE.Scene(), mesh = new THREE.Mesh(geo, dm); mesh.frustumCulled = false; sc.add(mesh);
+    const dgeo = new THREE.BufferGeometry(); dgeo.setAttribute('position', vattr[j]); disposables.push(dgeo);
+    const sc = new THREE.Scene(), mesh = new THREE.Mesh(dgeo, dm); mesh.frustumCulled = false; sc.add(mesh);
     renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear(true, true, true);
     renderer.render(sc, cam);
     const px = new Float32Array(dw * dh * 4);
@@ -220,7 +250,8 @@ export async function bake(fit, renderer, size = 4096) {
   // bake into UV space, then pad the gaps between cells
   const opts = { type: THREE.UnsignedByteType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
   let a = new THREE.WebGLRenderTarget(size, size, opts), b = new THREE.WebGLRenderTarget(size, size, opts);
-  const bm = new THREE.ShaderMaterial({ vertexShader: bakeVS, fragmentShader: bakeFS(NV), uniforms: uni, side: THREE.DoubleSide });
+  const bm = new THREE.ShaderMaterial({ vertexShader: bakeVS(NV), fragmentShader: bakeFS(NV), uniforms: uni, side: THREE.DoubleSide });
+  bm.extensions = { derivatives: true };
   const bs = new THREE.Scene(), bmesh = new THREE.Mesh(geo, bm); bmesh.frustumCulled = false; bs.add(bmesh);
   renderer.setRenderTarget(a); renderer.setClearColor(0x000000, 0); renderer.clear(true, false, false);
   renderer.render(bs, cam);

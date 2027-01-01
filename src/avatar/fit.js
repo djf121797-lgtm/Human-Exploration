@@ -184,9 +184,10 @@ function transforms(J, q) {
   }
   return out;
 }
-function pose(rest, Wt, J, q, out) {
-  const T = transforms(J, q), n = rest.length / 3;
-  for (let i = 0; i < n; i++) {
+function pose(rest, Wt, J, q, out, list = null) {
+  const T = transforms(J, q), n = list ? list.length : rest.length / 3;
+  for (let k = 0; k < n; k++) {
+    const i = list ? list[k] : k;
     const x = rest[i * 3], y = rest[i * 3 + 1], z = rest[i * 3 + 2];
     let X = 0, Y = 0, Z = 0;
     for (let b = 0; b < NB; b++) {
@@ -401,23 +402,30 @@ function estimateYaws(rest, views, P, progress) {
       fit[i * B + b] = iou(splat(rest, Rs, tmp, 3), Ri.m);
     }
   }
-  // dynamic programming over (frame, yaw bin) for each turning speed; keep the best
+  // dynamic programming over (frame, yaw bin) for each turning speed; keep the best.
+  // Outlines alone are ambiguous (a stocky person seen from the front looks like a slim
+  // template turned 60°), so the steady turn the clip is asked to show weighs in heavily:
+  // the outlines adjust the angles, and refineYaw fine-tunes them later.
+  const FW = 5;
   let bestCost = Infinity, bestPath = null;
   const cost = new Float32Array(B), next = new Float32Array(B), from = new Int16Array(N * B);
   for (let sp = -30; sp <= 30; sp += 1) {
     if (Math.abs(sp) < 2) continue; // a turn, not standing still
-    for (let b = 0; b < B; b++) cost[b] = -fit[b] * 10 + Math.abs(wrap(b * step)) / 30; // start facing the camera
+    for (let b = 0; b < B; b++) cost[b] = -fit[b] * FW + Math.abs(wrap(b * step)) / 10; // start facing the camera
     for (let i = 1; i < N; i++) {
       for (let b = 0; b < B; b++) {
         let bc = Infinity, bf = 0;
         for (let a = 0; a < B; a++) {
-          const c = cost[a] + Math.abs(wrap(b * step - a * step - sp)) / 6;
+          // each step either turns at the clip's speed or pauses (standing still before
+          // starting, at the end, or while shuffling the feet), a pause costing a little
+          const d = wrap(b * step - a * step), c = cost[a] + Math.min(Math.abs(d - sp) / 6, Math.abs(d) / 6 + 0.8);
           if (c < bc) { bc = c; bf = a; }
         }
-        next[b] = bc - fit[i * B + b] * 10; from[i * B + b] = bf;
+        next[b] = bc - fit[i * B + b] * FW; from[i * B + b] = bf;
       }
       cost.set(next);
     }
+    for (let b = 0; b < B; b++) cost[b] += Math.abs(wrap(b * step)) / 20; // and end roughly facing it again
     let end = 0; for (let b = 1; b < B; b++) if (cost[b] < cost[end]) end = b;
     if (cost[end] < bestCost) {
       bestCost = cost[end];
@@ -448,7 +456,12 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
   for (const [name, j] of Object.entries(T.joints)) J[name] = [j[0] * k, (j[1] - minY) * k, j[2] * k];
   if (opts.solveYaw) {
     progress('Working out which way you face in each frame…'); await tick();
-    estimateYaws(rest, views, P, progress).forEach((yaw, i) => { views[i].cam = camera(yaw); });
+    // compare against a body in the person's pose: the one already fitted to them if
+    // there is one, otherwise the template in an A-pose (people hold their arms out
+    // for these clips, and hanging arms made turned views look like better matches)
+    let ref = opts.yawMesh;
+    if (!ref) { const W0 = skinWeights(rest, J, H, adjacency(T.idx, n)); ref = pose(rest, W0, J, { aL: 24, fL: 0, eL: 0, aR: 24, fR: 0, eR: 0, s: 1, lL: 4, lR: 4 }, new Float32Array(rest.length)); }
+    estimateYaws(ref, views, P, progress).forEach((yaw, i) => { views[i].cam = camera(yaw); });
   }
   const R3 = views.map((v, i) => raster(v.seg, P[i], v.cam, 300, false));
   const R6 = views.map((v, i) => raster(v.seg, P[i], v.cam, 600, true));
@@ -534,21 +547,28 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
     const setCam = (i, yaw) => { views[i].cam = camera(yaw); R3[i].c = R6[i].c = views[i].cam; };
     for (let i = 0; i < views.length; i++) {
       let yaw = views[i].cam.yaw, bi = iou(splat(posed, R3[i], bufs[i]), R3[i].m);
+      const y0 = yaw, ok = (y) => Math.abs(wrap(y - y0)) <= 8; // outlines are ambiguous: only fine-tune
       for (const st of [4, 2, 1]) for (const d of [st, -st]) {
-        for (;;) { setCam(i, yaw + d); const s = iou(splat(posed, R3[i], bufs[i]), R3[i].m); if (s > bi + 1e-4) { bi = s; yaw += d; } else break; }
+        for (;;) { if (!ok(yaw + d)) break; setCam(i, yaw + d); const s = iou(splat(posed, R3[i], bufs[i]), R3[i].m); if (s > bi + 1e-4) { bi = s; yaw += d; } else break; }
       }
       // then to half a degree on the finer outline (colours from different frames must
       // land on the same spot of the body)
       const R = R6[i], buf = tbuf6[i], sc = () => iou(fillTris(posed, T.idx, R, buf), R.m);
       setCam(i, yaw); let bf = sc();
       for (const st of [1, 0.5]) for (const d of [st, -st]) {
-        for (;;) { setCam(i, yaw + d); const s = sc(); if (s > bf + 1e-5) { bf = s; yaw += d; } else break; }
+        for (;;) { if (!ok(yaw + d)) break; setCam(i, yaw + d); const s = sc(); if (s > bf + 1e-5) { bf = s; yaw += d; } else break; }
       }
       setCam(i, ((yaw % 360) + 360) % 360);
       views[i].fit = bi;
     }
     const fits = views.map((v) => v.fit).sort((a, b) => a - b), med = fits[fits.length >> 1];
     for (const v of views) v.dropped = v.fit < med - 0.06;
+    // never leave a side of the person unseen: each 30° sector keeps its best frame
+    // (dropping every front-facing frame would paint the face from the side)
+    for (let s = 0; s < 12; s++) {
+      const inS = views.filter((v) => Math.floor((((v.cam.yaw % 360) + 360) % 360) / 30) === s);
+      if (inS.length && inS.every((v) => v.dropped)) inS.reduce((a, b) => (b.fit > a.fit ? b : a)).dropped = false;
+    }
     recentre(posed, R3);
   }
   progress(`Shaping the body to the outlines (pose overlap ${(best * 100).toFixed(0)}%)…`); await tick();
@@ -625,12 +645,63 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
   progress('Matching the genital shape to the side views…'); await tick();
   const flat = pos.slice(), gp = fitGenitals(G, flat, pos, T.idx, views, P);
   const prior = posed.slice(); G.apply(posed, prior, { ...gp, ky: gp.ky * 1.2, kz: gp.kz * 1.25 }); // generous, for the cut-out guide
+
+  // 5. tracking: people move a little between frames (arms drift, the body sways on
+  // the spot while turning). One shared body shape, but each frame gets its own arm and
+  // leg angles and its own sideways position, so the texture from each frame is taken
+  // through the body as it was posed in that frame. Painting every frame onto one
+  // shared pose is what made doubled hands.
+  progress('Tracking arms and legs in each frame…'); await tick();
+  const base = pose(rest, Wt, J, q, new Float32Array(rest.length));
+  const Dsp = new Float32Array(pos.length);
+  for (let i = 0; i < pos.length; i++) Dsp[i] = pos[i] - base[i];
+  const movers = [];
+  for (let i = 0; i < n; i++) { let s = 0; for (let b = 1; b < NB; b++) s += Wt[i * NB + b]; if (s > 0) movers.push(i); }
+  const mv = Uint32Array.from(movers), keys = ['aL', 'fL', 'eL', 'aR', 'fR', 'eR', 'lL', 'lR'];
+  const frameMesh = (qq, out) => {
+    pose(rest, Wt, J, qq, out, mv);
+    for (const i of mv) { out[i * 3] += Dsp[i * 3]; out[i * 3 + 1] += Dsp[i * 3 + 1]; out[i * 3 + 2] += Dsp[i * 3 + 2]; }
+    return out;
+  };
+  for (const i of used) {
+    const R = R3[i], uc0 = P[i].uc, m = pos.slice(), qi = { ...q };
+    let du = 0;
+    // a small pull toward the shared pose keeps an angle the outline can't see (an arm
+    // raise in a side view) from wandering
+    const sc = () => { P[i].uc = uc0 + du / P[i].s; frameMesh(qi, m); let pen = 0; for (const key of keys) pen += Math.abs(qi[key] - q[key]); return iou(splat(m, R, bufs[i]), R.m) - 0.0006 * pen - 0.3 * Math.abs(du); };
+    let bs = sc();
+    for (const st of [4, 2, 1]) {
+      for (const d of [st, -st]) for (;;) { du += d * 0.005; const s = sc(); if (s > bs + 1e-5) bs = s; else { du -= d * 0.005; break; } }
+      for (const key of keys) for (const d of [st, -st]) for (;;) {
+        const old = qi[key], nv = Math.min(range[key][1], Math.max(range[key][0], old + d));
+        if (nv === old) break;
+        qi[key] = nv; const s = sc(); if (s > bs + 1e-5) bs = s; else { qi[key] = old; break; }
+      }
+    }
+    P[i].uc = uc0 + du / P[i].s;
+    views[i].pose = qi;
+    views[i].pos = frameMesh(qi, m);
+    await tick();
+  }
+  const meshOf = (i) => views[i].pos || pos;
   const mean = (arr) => used.reduce((s, i) => s + arr(i), 0) / used.length;
-  const finalIou = mean((i) => iou(fillTris(pos, T.idx, R6[i], tbuf[i]), R6[i].m));
+  const finalIou = mean((i) => iou(fillTris(meshOf(i), T.idx, R6[i], tbuf[i]), R6[i].m));
+  // regions whose look can't be tracked between frames (face turns, genitals swing,
+  // fingers move): the texture there comes from the single best frame, not a blend
+  const sharp = new Float32Array(n), jh = [J['left hand'], J['right hand']];
+  for (let i = 0; i < n; i++) {
+    const x = rest[i * 3], y = rest[i * 3 + 1], z = rest[i * 3 + 2];
+    const hand = Math.max(...jh.map((w) => 1 - smooth(0.02, 0.06, Math.hypot(x - w[0], y - w[1], z - w[2]) - 0.07)));
+    sharp[i] = Math.max(G.zone[i] > 0 ? 1 : 0, head[i], hand);
+  }
+  // face and genitals: painted from one front-facing frame as a whole (a patchwork of
+  // frames doesn't line up, since angles are off by a few degrees and heads turn)
+  const anchor = new Float32Array(n);
+  for (let i = 0; i < n; i++) anchor[i] = Math.max(G.zone[i] > 0 ? 1 : 0, head[i]);
   const poseIou6 = mean((i) => iou(fillTris(posed, T.idx, R6[i], tbuf[i]), R6[i].m));
   // prior: the posed template before shaping. Shaping follows the cut-outs (errors
   // included), so a prior built from it would confirm the cut-outs' own mistakes.
-  return { pos, idx: T.idx, normals: vertexNormals(pos, T.idx), P, views, pose: q, genital: gp, prior, overlap: { pose: poseIou6, shape: finalIou } };
+  return { pos, idx: T.idx, normals: vertexNormals(pos, T.idx), P, views, pose: q, genital: gp, prior, sharp, anchor, overlap: { pose: poseIou6, shape: finalIou } };
 }
 
 // The posed (unshaped) body's outline in view i, at a given resolution of that image:

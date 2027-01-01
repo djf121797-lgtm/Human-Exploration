@@ -437,6 +437,7 @@ window.AV = {
   agree: () => { $('consent').checked = true; refresh(); },
   edit: (view, e) => { edits[view] = { ...edits[view], ...e }; resegment(view); },
   openEditor, get segs() { return segs; }, zoomAt, get ed() { return ed; },
+  look: (deg, y, d) => { const a = (deg * Math.PI) / 180; cam.position.set(Math.sin(a) * d, y, Math.cos(a) * d); orbit.target.set(0, y, 0); orbit.update(); },
   turn: (deg) => { const H = +$('height').value / 100, d = H * 2.4, a = (deg * Math.PI) / 180; cam.position.set(Math.sin(a) * d, H * 0.6, Math.cos(a) * d); orbit.target.set(0, H * 0.52, 0); },
 };
 refresh();
