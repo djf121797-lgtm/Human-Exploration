@@ -5,7 +5,25 @@ import { buildAnatomy, systemOf } from './anatomy.js';
 // The chosen body (male or female) is remembered between launches.
 let sex = 'male';
 try { if (localStorage.getItem('he-sex') === 'female') sex = 'female'; } catch {}
-const { nodes, edges, organs, torsoProfile, skinBlobs, skinRods, limbs, joints, bones, pelvis, labels } = buildAnatomy(sex);
+const { nodes, edges, organs, labels } = buildAnatomy(sex);
+
+// Real body meshes (BodyParts3D) and the anchor points that map the game's
+// hand-laid passage network onto them.
+const bodyData = await fetch('models/body.json').then((r) => r.json());
+const anchors = bodyData.anchors.filter((a) => sex === 'male' || !/testis|prostate/.test(a.name));
+function warp(p) { // inverse-distance-weighted displacement field
+  let sw = 0; const d = [0, 0, 0];
+  for (const a of anchors) {
+    const dx = p[0] - a.ours[0], dy = p[1] - a.ours[1], dz = p[2] - a.ours[2];
+    const w = 1 / (dx * dx + dy * dy + dz * dz + 1e-4) ** 1.5;
+    sw += w; for (let k = 0; k < 3; k++) d[k] += w * (a.real[k] - a.ours[k]);
+  }
+  return [p[0] + d[0] / sw, p[1] + d[1] / sw, p[2] + d[2] / sw];
+}
+for (const n of Object.values(nodes)) n.p = warp(n.p);
+for (const e of edges) e.cps = e.cps.map(warp);
+for (const o of organs) o[2] = warp(o[2]);
+for (const l of labels) l[1] = warp(l[1]);
 
 const $ = (id) => document.getElementById(id);
 const V3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
@@ -33,7 +51,11 @@ orbit.enabled = false;
 const ambient = new THREE.AmbientLight(0xffffff, 0.45);
 const hemi = new THREE.HemisphereLight(0xffeef0, 0x401018, 0.6);
 const headlight = new THREE.PointLight(0xfff2ea, 3, 0.12, 0);
-scene.add(ambient, hemi, headlight);
+const key = new THREE.DirectionalLight(0xfff4ec, 2.2);
+key.position.set(1.5, 2.5, 2.5);
+const fill = new THREE.DirectionalLight(0xd8e4ff, 0.8);
+fill.position.set(-2, 1, -1.5);
+scene.add(ambient, hemi, headlight, key, fill);
 const rideFog = new THREE.FogExp2(0x2a0508, 30);
 const mapBg = new THREE.Color(0x0c0408);
 
@@ -164,87 +186,115 @@ for (const n of Object.values(nodes)) {
   hubs.push(m);
 }
 
-// ------------------------------------------------------------------ body: skin, organs, skeleton
-const skin = new THREE.Group();
-const skinMat = xray(0xffcfb0, 0.015, 0.45);
-function loft(prof, segs = 40) {
-  const pos = [], idx = [];
-  for (const [y, w, d, zc] of prof) for (let j = 0; j <= segs; j++) { const a = (j / segs) * Math.PI * 2; pos.push(Math.sin(a) * w, y, zc + Math.cos(a) * d); }
-  for (let i = 0; i < prof.length - 1; i++) for (let j = 0; j < segs; j++) { const a = i * (segs + 1) + j, b = a + segs + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
-}
-function between(a, b, r1, r2, mat) {
-  const A = V3(a), B = V3(b), len = A.distanceTo(B);
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r2, r1, len, 20, 1, true), mat);
-  m.position.copy(A).lerp(B, 0.5);
-  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
-  return m;
-}
+// ------------------------------------------------------------------ body layers
+// Skin, fat, muscle, skeleton and organs are real meshes; each has a solid look
+// for the body map and an x-ray look for riding (and the X-ray toggle).
 function blob(p, s, mat, rot = [0, 0, 0], detail = 32) {
   const m = new THREE.Mesh(new THREE.SphereGeometry(1, detail, detail * 0.75), mat);
   m.position.set(...p); m.scale.set(...s); m.rotation.set(rot[1], rot[2], rot[0]);
   return m;
 }
-skin.add(new THREE.Mesh(loft(torsoProfile), skinMat));
-skin.add(blob([0, 1.635, 0.012], [0.078, 0.115, 0.1], skinMat));
-const nose = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.04, 16), skinMat);
-nose.position.set(0, 1.59, 0.1); nose.rotation.x = 0.35; skin.add(nose);
-for (const s of [1, -1]) {
-  skin.add(blob([s * 0.079, 1.625, 0.0], [0.01, 0.03, 0.018], skinMat));
-  skin.add(blob([s * 0.305, 0.8, 0.03], [0.022, 0.065, 0.045], skinMat, [s * 0.1, 0, 0]));
-  skin.add(blob([s * 0.09, 0.035, 0.035], [0.042, 0.032, 0.115], skinMat));
-}
-for (const [p, sc] of skinBlobs) skin.add(blob(p, sc, skinMat));
-for (const [a, b, r1, r2] of skinRods) { skin.add(between(a, b, r1, r2, skinMat)); skin.add(blob(b, [r2, r2, r2], skinMat, [0, 0, 0], 16)); }
-for (const [a, b, r1, r2] of limbs) skin.add(between(a, b, r1, r2, skinMat));
-for (const [p, r] of joints) skin.add(blob(p, [r, r, r], skinMat, [0, 0, 0], 16));
-skin.traverse((o) => o.layers.set(2));
-scene.add(skin);
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const bump = (x, c, w) => Math.exp(-(((x - c) / w) ** 2));
 
-const body = new THREE.Group();
-for (const [name, color, p, s, rot, kind] of organs) {
-  const m = blob(p, s, xray(color, 0.05, 0.55), rot, 48);
-  if (kind === 'brain') { // fold the surface into gyri
-    const pos = m.geometry.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const v = new THREE.Vector3().fromBufferAttribute(pos, i);
-      const k = 1 + 0.035 * Math.sin(v.x * 22) * Math.sin(v.y * 19 + v.z * 14) + (Math.abs(v.x) < 0.06 && v.y > 0 ? -0.08 : 0);
-      pos.setXYZ(i, v.x * k, v.y * k, v.z * k);
+// The dataset is a male body; the female body reshapes its skin: wider hips,
+// narrower waist, breasts, and the external genitals pressed onto a smooth
+// mons-and-vulva surface. Returns each vertex's weight in that region so the
+// caller can give it the surface's smooth normal.
+const monsZ = (x, y) => 0.004 + 0.07 * smooth(0.77, 0.875, y) - 10 * x * x;
+function femaleShape(pos) {
+  const wt = new Float32Array(pos.length / 3);
+  for (let i = 0; i < pos.length; i += 3) {
+    let x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    const ax = Math.abs(x), inTorso = 1 - smooth(0.17, 0.21, ax);
+    const g = (1 - smooth(0.022, 0.042, ax)) * smooth(0.70, 0.735, y) * (1 - smooth(0.865, 0.885, y));
+    if (g > 0 && z > 0) {
+      const zs = monsZ(x, y);
+      if (z > zs) { z = zs + (z - zs) * (1 - g); wt[i / 3] = g; }
     }
-    m.geometry.computeVertexNormals();
+    x *= 1 + inTorso * (0.07 * bump(y, 0.9, 0.08) - 0.06 * bump(y, 1.08, 0.06));
+    if (z > 0.05) for (const s of [1, -1]) {
+      const d = Math.hypot(x - s * 0.088, (y - 1.245) * 1.1);
+      if (d < 0.085) z += 0.065 * Math.cos((Math.PI * d) / 0.17) ** 2 * smooth(0.05, 0.09, z);
+    }
+    pos[i] = x; pos[i + 2] = z;
   }
-  body.add(m);
+  return wt;
 }
-const boneMat = xray(0xf0ead8, 0.03, 0.45);
-body.add(blob([0, 1.645, 0.0], [0.072, 0.1, 0.092], xray(0xf0ead8, 0.01, 0.35)));
-for (let i = 0; i < 24; i++) { // vertebrae
-  const y = 0.97 + i * 0.022, z = -0.08 + 0.012 * Math.sin((y - 0.97) * 6.5);
-  const m = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.016, 0.026), boneMat);
-  m.position.set(0, y, z); body.add(m);
-}
-for (let i = 0; i < 12; i++) { // ribs
-  const y = 1.39 - i * 0.02, w = 0.1 + Math.min(i, 6) * 0.01, len = i < 7 ? 1 : 0.75 - (i - 7) * 0.1;
-  for (const s of [1, -1]) {
-    const pts = [[s * 0.015, y, -0.075], [s * w * 0.9, y - 0.005, -0.05], [s * w, y - 0.025, 0.02], [s * w * 0.7, y - 0.05, 0.085], [s * 0.02, y - 0.07, 0.1]];
-    const n = Math.max(3, Math.round(pts.length * len));
-    const c = new THREE.CatmullRomCurve3(pts.slice(0, n).map(V3));
-    body.add(new THREE.Mesh(new THREE.TubeGeometry(c, 24, 0.004, 6), boneMat));
+function smoothNormals(geo, wt) { // blend toward the analytic normal of the mons surface
+  const p = geo.attributes.position.array, n = geo.attributes.normal.array, e = 1e-4;
+  for (let v = 0; v < wt.length; v++) {
+    const w = wt[v]; if (!w) continue;
+    const x = p[v * 3], y = p[v * 3 + 1];
+    const gx = (monsZ(x + e, y) - monsZ(x - e, y)) / (2 * e), gy = (monsZ(x, y + e) - monsZ(x, y - e)) / (2 * e);
+    const a = new THREE.Vector3(-gx, -gy, 1).normalize();
+    const b = new THREE.Vector3(n[v * 3], n[v * 3 + 1], n[v * 3 + 2]).lerp(a, w).normalize();
+    n[v * 3] = b.x; n[v * 3 + 1] = b.y; n[v * 3 + 2] = b.z;
   }
 }
-body.add(between([0, 1.38, 0.1], [0, 1.2, 0.105], 0.012, 0.01, boneMat)); // sternum
-for (const s of [1, -1]) {
-  body.add(blob([s * pelvis.wing, 0.965, -0.02], [0.065, 0.055, 0.02], boneMat, [s * -0.5, 0, s * 0.6]));
+
+const layerDefs = { skin: 'Skin', fat: 'Fat', muscle: 'Muscle', skeleton: 'Skeleton', organs: 'Organs', passages: 'Passages' };
+const layerOn = { skin: true, fat: false, muscle: true, skeleton: true, organs: true, passages: true };
+try { Object.assign(layerOn, JSON.parse(localStorage.getItem('he-layers') || '{}')); } catch {}
+let xrayMode = false;
+const layerGroups = {};
+for (const k of Object.keys(layerDefs)) { layerGroups[k] = new THREE.Group(); scene.add(layerGroups[k]); }
+
+function solidMat(layer, color) {
+  if (layer === 'skin') return new THREE.MeshPhysicalMaterial({ color, roughness: 0.55, sheen: 0.5, sheenColor: 0xffc8b0, sheenRoughness: 0.6 });
+  if (layer === 'fat') return new THREE.MeshStandardMaterial({ color: 0xf2cf6a, roughness: 0.45 });
+  return new THREE.MeshStandardMaterial({ color, roughness: layer === 'skeleton' ? 0.7 : 0.5, side: THREE.DoubleSide });
 }
-body.add(new THREE.Mesh(new THREE.TorusGeometry(pelvis.inlet, 0.01, 8, 32, Math.PI), boneMat).translateY(0.9).translateZ(0.02).rotateX(Math.PI / 2 + pelvis.tilt).rotateZ(Math.PI));
-for (const [a, b] of bones) body.add(between(a, b, 0.011, 0.009, boneMat));
-scene.add(body);
+const xrayStrength = { skin: [0.012, 0.4], fat: [0.02, 0.45], muscle: [0.02, 0.35], skeleton: [0.03, 0.45], organs: [0.05, 0.55] };
+
+async function loadLayer(layer) {
+  const buf = await fetch('models/' + layer + '.bin').then((r) => r.arrayBuffer());
+  for (const g of bodyData.layers[layer]) {
+    if (g.sex && g.sex !== sex) continue;
+    const q = new Int16Array(buf, g.off, g.vc * 3), pos = new Float32Array(g.vc * 3);
+    for (let i = 0; i < pos.length; i++) pos[i] = q[i] / 10000;
+    const index = new Uint32Array(buf, g.ioff, g.ic);
+    const wt = layer === 'skin' && sex === 'female' ? femaleShape(pos) : null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(new THREE.BufferAttribute(index, 1));
+    geo.computeVertexNormals();
+    if (wt) smoothNormals(geo, wt);
+    addLayerMesh(layer, geo, g.color, g.name);
+    if (layer === 'skin') { // subcutaneous fat: a shell a few millimetres inside the skin
+      const fp = pos.slice(), nr = geo.attributes.normal.array;
+      for (let i = 0; i < fp.length; i++) fp[i] -= nr[i] * 0.004;
+      const fg = new THREE.BufferGeometry();
+      fg.setAttribute('position', new THREE.BufferAttribute(fp, 3));
+      fg.setIndex(geo.index);
+      fg.computeVertexNormals();
+      addLayerMesh('fat', fg, 0xf2cf6a, 'Subcutaneous fat');
+    }
+  }
+}
+function addLayerMesh(layer, geo, color, name) {
+  const [b, r] = xrayStrength[layer];
+  const solid = solidMat(layer, color), xr = xray(layer === 'fat' ? 0xf2cf6a : color, b, r);
+  const m = new THREE.Mesh(geo, solid);
+  m.userData = { solid, xr, name };
+  layerGroups[layer].add(m);
+  return m;
+}
+
+// Organs the dataset lacks (lungs, the full liver, thyroid, female organs) stay as simplified shapes.
+const realOrgans = new Set(['Brain', 'Cerebellum', 'Heart', 'Spleen', 'Pancreas', 'Left kidney', 'Right kidney', 'Gallbladder', 'Bladder', '']);
+for (const [name, color, p, sc, rot] of organs) {
+  if (realOrgans.has(name)) continue;
+  const mat = xray(color, 0.05, 0.55);
+  const m = blob(p, sc, mat, rot, 48);
+  m.userData = { solid: solidMat('organs', color), xr: mat, name };
+  layerGroups.organs.add(m);
+}
+for (const m of [...tubes, ...hubs]) layerGroups.passages.add(m);
 
 // map-only markers
-const marker = new THREE.Mesh(new THREE.SphereGeometry(0.018, 16, 12), new THREE.MeshBasicMaterial({ color: 0x5ff2e0 }));
+const marker = new THREE.Mesh(new THREE.SphereGeometry(0.018, 16, 12), new THREE.MeshBasicMaterial({ color: 0x5ff2e0, depthTest: false }));
+marker.renderOrder = 10;
 marker.layers.set(1);
 scene.add(marker);
 
@@ -413,11 +463,28 @@ $('junction').addEventListener('click', (ev) => {
 });
 
 // ------------------------------------------------------------------ mode switching
-function setLook(ride) {
+// mode: 'ride' (inside the body), 'map' (body map) or 'mini' (corner position map)
+function setLook(mode) {
+  const ride = mode === 'ride', solid = mode === 'map' && !xrayMode;
   for (const m of tubes) m.material = ride ? m.userData.rm : m.userData.xm;
   for (const m of hubs) { m.material = ride ? m.userData.rm : m.userData.xm; m.visible = ride || m.userData.big; }
   for (const p of particles) p.mesh.visible = ride;
   capsule.visible = ride && !S.fp;
+  // In the solid view an opaque skin or fat shell hides everything under it,
+  // and the dataset's muscles poke through its skin in places, so deeper layers
+  // are only drawn once the shells are peeled off (the eyes always show).
+  const shell = solid && (layerOn.skin || layerOn.fat);
+  for (const [k, g] of Object.entries(layerGroups)) {
+    let vis = layerOn[k];
+    if (shell && k !== 'skin' && k !== 'fat' && k !== 'organs') vis = false;
+    if (shell && k === 'fat' && layerOn.skin) vis = false;
+    if (k === 'organs') for (const m of g.children) m.visible = !shell || m.userData.name === 'Eyes';
+    if (ride) vis = k === 'passages' || (vis && k !== 'skin' && k !== 'fat');
+    if (mode === 'mini') vis = k === 'skin' || k === 'passages' || k === 'organs';
+    g.visible = vis;
+    if (k !== 'passages') for (const m of g.children) m.material = solid ? m.userData.solid : m.userData.xr;
+  }
+  key.visible = fill.visible = !ride;
   glow.value = ride ? 0.35 : 1;
   scene.fog = ride ? rideFog : null;
   scene.background = ride ? rideFog.color : mapBg;
@@ -458,6 +525,8 @@ function exitBody(n) {
 }
 
 function drawMapPanel() {
+  $('layers').innerHTML = Object.entries(layerDefs).map(([k, n]) => `<button data-layer="${k}" class="${layerOn[k] ? 'primary' : ''}">${n}</button>`).join('') +
+    `<button data-layer="xray" class="${xrayMode ? 'primary' : ''}">X-ray</button>`;
   for (const b of document.querySelectorAll('#sex button')) b.classList.toggle('primary', b.dataset.sex === sex);
   $('entries').innerHTML = Object.values(nodes).filter((n) => n.entry).map((n) => `<button data-n="${n.id}">${n.entry}</button>`).join('');
   const found = lmKeys.filter((k) => S.disc.has(k));
@@ -469,6 +538,12 @@ function drawMapPanel() {
 $('panel').addEventListener('click', (ev) => {
   const b = ev.target.closest('button'); if (!b) return;
   if (b.id === 'resume') return startRide();
+  if (b.dataset.layer) {
+    if (b.dataset.layer === 'xray') xrayMode = !xrayMode;
+    else layerOn[b.dataset.layer] = !layerOn[b.dataset.layer];
+    try { localStorage.setItem('he-layers', JSON.stringify(layerOn)); } catch {}
+    return drawMapPanel();
+  }
   if (b.dataset.sex) { // rebuild the world for the other body
     if (b.dataset.sex === sex) return;
     try { localStorage.setItem('he-sex', b.dataset.sex); } catch {}
@@ -618,6 +693,8 @@ function stepParticles(dt) {
 // ------------------------------------------------------------------ main loop
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
+  // keep the body centred in the space left of the map panel
+  mapCam.setViewOffset(innerWidth, innerHeight, Math.min(190, innerWidth * 0.2), 0, innerWidth, innerHeight);
   rideCam.aspect = mapCam.aspect = innerWidth / innerHeight;
   rideCam.updateProjectionMatrix(); mapCam.updateProjectionMatrix();
 }
@@ -640,10 +717,10 @@ function frame() {
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, W, H);
   if (S.mode === 'ride') {
-    setLook(true);
+    setLook('ride');
     renderer.render(scene, rideCam);
     // minimap (bottom-left)
-    setLook(false);
+    setLook('mini');
     capsule.visible = false;
     renderer.setScissorTest(true);
     renderer.setScissor(16, 16, 170, 260);
@@ -655,7 +732,7 @@ function frame() {
     scene.background = bg;
     renderer.setScissorTest(false);
   } else {
-    setLook(false);
+    setLook('map');
     orbit.update();
     renderer.render(scene, mapCam);
     drawLabels();
@@ -664,5 +741,7 @@ function frame() {
 }
 
 window.HE = { teleport: (id) => teleport(nodes[id]), state: S }; // dev console helper
+await Promise.all(['skin', 'muscle', 'skeleton', 'organs'].map(loadLayer));
+$('loading').remove();
 openMap();
 frame();

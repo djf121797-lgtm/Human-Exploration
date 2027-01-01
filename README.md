@@ -15,6 +15,10 @@ Enter through the mouth, nose, anus or urethra. From there you can ride the pass
 
 You can move with or against the current. The heartbeat pulses the arteries, and the airways follow breathing. Red cells, chyme and air particles flow past. You find 36 landmarks along the way, each with a short fact, and you can jump back to any landmark from the body map.
 
+## Body layers
+
+The body map shows a real human body built from medical 3D data. Turn the **Skin**, **Fat**, **Muscle**, **Skeleton**, **Organs** and **Passages** layers on and off to peel the body back. **X-ray** makes every layer see-through. An opaque skin or fat layer hides what's under it, so turn those off to see the muscles, bones and organs. While you ride, the layers show faintly through the walls around you.
+
 ## Run it
 
 ```powershell
@@ -37,11 +41,28 @@ npm start
 
 ## About the anatomy
 
-Organs and passages sit where they are in a real adult, about 1.75 m tall. For example, the liver is on the right, the heart apex points left, the IVC runs right of the aorta and the right kidney sits lower. The passages connect the way they do in the body. Shapes are simplified, built in code, and not taken from medical scan data. Passages are drawn wider than life so the capsule has room to fly. All data lives in `src/anatomy.js`. To reach medical-grade accuracy, the next step is to load segmented anatomy meshes, such as BodyParts3D or Z-Anatomy (CC BY-SA), in place of the generated shapes.
+The skin, muscles (323), bones (203, plus cartilage and teeth) and most organs come from [BodyParts3D](https://dbarchive.biosciencedbc.jp/en/bodyparts3d/download.html), a whole-body model of an adult male. The fat layer is a shell a few millimetres inside the skin. The dataset doesn't include the lung tissue, the full liver or a thyroid, so those stay as simplified shapes. The female body reshapes the male skin (hips, waist, breasts, pelvis) and adds simplified female reproductive organs, because the dataset has no female model.
+
+The passages are hand-laid in `src/anatomy.js`. They are then warped through 41 anchor points (organs and joints measured from the dataset) so the tubes run inside the real organs and limbs.
+
+### Credits
+
+Body models: **BodyParts3D, © The Database Center for Life Science, licensed under CC Attribution 4.0 International** ([licence](https://creativecommons.org/licenses/by/4.0/)). The meshes in `src/models/` are simplified and converted from that dataset.
+
+To rebuild them, download `isa_BP3D_4.0_obj_99.zip` and `isa_element_parts.txt` from the BodyParts3D download page, unzip, then run:
+
+```powershell
+node tools/build-body.mjs <unzipped OBJ folder> <isa_element_parts.txt>
+```
+
+### Earlier notes
+
+The passages connect the way they do in the body, and they are drawn wider than life so the capsule has room to fly.
 
 ## Layout
 
 - `main.js`: Electron window
 - `src/index.html`, `src/style.css`: HUD and body map
 - `src/anatomy.js`: the node/edge network of passages, organ placement, skin and skeleton
-- `src/game.js`: rendering, capsule movement, particles and input
+- `src/game.js`: rendering, body layers, capsule movement, particles and input
+- `src/models/`: body layer meshes and anchor points, built by `tools/build-body.mjs`
