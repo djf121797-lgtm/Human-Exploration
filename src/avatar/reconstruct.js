@@ -38,6 +38,6 @@ export async function reconstruct(views, opts, progress = () => {}) {
   return {
     ...tex,
     views: fit.views,
-    stats: { triangles: fit.idx.length / 3, vertices: fit.pos.length / 3, overlap: fit.overlap, pose: fit.pose, genital: fit.genital, frames: video ? { total: fit.views.length, used, textured: tex.views } : null },
+    stats: { nonSkin: tex.nonSkin, triangles: fit.idx.length / 3, vertices: fit.pos.length / 3, overlap: fit.overlap, pose: fit.pose, genital: fit.genital, frames: video ? { total: fit.views.length, used, textured: tex.views } : null },
   };
 }

@@ -14,7 +14,7 @@
 
 import * as THREE from 'three';
 import { distanceField } from './segment.js';
-import { PARTS } from './parts.js';
+import { PARTS, OBJECTS } from './parts.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -111,7 +111,7 @@ function bakeFS(NV) {
     float wt = pow(max(nd, 0.0), 9.0) * vis * edge * notRoom; // sharp: the frame facing a spot most squarely dominates
     // the front frame owns the face's whole front half, depth check or not (the
     // template's eye sockets and brow would otherwise hand spots to other frames)
-    if (${i} == anchorView && vAnc > 0.0) { float own = vAnc * smoothstep(-0.05, 0.2, nd); wt = mix(wt, 1e4 * max(nd, 0.02) * edge, own); }
+    if (${i} == anchorView && vAnc > 0.0) { float own = vAnc * smoothstep(0.1, 0.4, nd); wt = mix(wt, 1e4 * max(nd, 0.02) * edge, own); }
     C[${i}] = col; Wv[${i}] = wt; wmax = max(wmax, wt);
     float fb = max(nd, 0.0) * (0.2 + 0.8 * vis) * (0.05 + 0.95 * edge); // fallback: still avoid cut-out edges
     if (fb > bestW) { bestW = fb; best = col; }
@@ -171,6 +171,58 @@ void main() {
 // the seen texels next to it, vertices with none take their neighbours' colours (spread
 // over the mesh, only within the same object, so a thigh is never filled from a hand),
 // and the unseen texels of each triangle are painted from its corners.
+// Skin that isn't skin: wall showing through a gap the cut-out missed (white, grey or
+// the wall's tint), painted onto an arm or the side of the head. The body's skin colour
+// is learned from the chest, belly and thighs (hue only, so shading doesn't matter);
+// any bright texel far from that hue, on any part, is marked unseen and gets filled
+// from the surrounding skin of the same object like skin no frame saw. Dark texels
+// (hair, beard, shadow) are left alone.
+function dropNonSkin(px, size, uvs, triPart) {
+  const T = triPart.length, pm = new Uint8Array(size * size).fill(255);
+  for (let t = 0; t < T; t++) { // which part each texel belongs to
+    const U = [uvs[t * 6] * size, uvs[t * 6 + 2] * size, uvs[t * 6 + 4] * size], V = [size - uvs[t * 6 + 1] * size, size - uvs[t * 6 + 3] * size, size - uvs[t * 6 + 5] * size];
+    const det = (V[1] - V[2]) * (U[0] - U[2]) + (U[2] - U[1]) * (V[0] - V[2]); if (Math.abs(det) < 1e-12) continue;
+    const x0 = Math.max(0, Math.floor(Math.min(...U)) - 1), x1 = Math.min(size - 1, Math.ceil(Math.max(...U)) + 1), y0 = Math.max(0, Math.floor(Math.min(...V)) - 1), y1 = Math.min(size - 1, Math.ceil(Math.max(...V)) + 1);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const X = x + 0.5, Y = y + 0.5;
+      const l0 = ((V[1] - V[2]) * (X - U[2]) + (U[2] - U[1]) * (Y - V[2])) / det, l1 = ((V[2] - V[0]) * (X - U[2]) + (U[0] - U[2]) * (Y - V[2])) / det;
+      if (l0 >= -0.2 && l1 >= -0.2 && 1 - l0 - l1 >= -0.2) pm[y * size + x] = triPart[t];
+    }
+  }
+  const trusted = new Set(['Chest', 'Abdomen', 'Left thigh', 'Right thigh'].map((nm) => PARTS.findIndex((p) => p.name === nm)));
+  const gen = new Set(PARTS.map((p, i) => (p.object === OBJECTS.indexOf('Genitals') ? i : -1)).filter((i) => i >= 0));
+  const chroma = (k) => { const s = px[k] + px[k + 1] + px[k + 2] + 1; return [px[k] / s, px[k + 2] / s, s / 3]; };
+  const R = [], B = [], L = [];
+  for (let p = 0; p < size * size; p += 7) { const k = p * 4; if (px[k + 3] > 200 && trusted.has(pm[p])) { const [rn, bn, l] = chroma(k); R.push(rn); B.push(bn); L.push(l); } }
+  if (R.length < 500) return 0;
+  const med = (a) => { const s = Float32Array.from(a).sort(); return s[s.length >> 1]; };
+  const r0 = med(R), b0 = med(B), l0 = med(L);
+  const D = R.map((rn, i) => (L[i] >= 0.6 * l0 ? Math.hypot(rn - r0, B[i] - b0) : -1)).filter((d) => d >= 0).sort((a, c) => a - c);
+  // skin varies a little in hue (redder hands, paler soles); white wall is ~0.15 away
+  // (from the typical spread: the sample itself may hold some wall, so no high percentiles)
+  const thr = Math.min(0.075, Math.max(0.05, D[D.length >> 1] * 3.5));
+  // too blue for skin (grey, pink, lilac wall): shading and hairs never add blue
+  const Bx = B.map((bn, i) => (L[i] >= 0.6 * l0 ? bn - b0 : -1)).filter((d) => d > -1).sort((a, c) => a - c);
+  const bthr = Math.min(0.045, Math.max(0.028, Bx[Math.floor(Bx.length * 0.75)] * 3));
+  const bad = new Uint8Array(size * size);
+  let count = 0;
+  for (let p = 0; p < size * size; p++) {
+    const k = p * 4; if (px[k + 3] <= 200 || pm[p] === 255) continue;
+    const [rn, bn, l] = chroma(k);
+    if (l < 0.35 * l0) continue; // dark: hair, beard, deep shadow
+    const d = Math.hypot(rn - r0, bn - b0), g = gen.has(pm[p]) ? 1.6 : 1;
+    // mid-dark texels count only when clearly grey or blue (wall in shadow), not brown (hair)
+    if ((l >= 0.6 * l0 && d > g * thr) || bn - b0 > g * bthr * (l >= 0.6 * l0 ? 1 : 1.3)) { bad[p] = 1; count++; }
+  }
+  // take a 2-texel margin around each patch too (its blurred rim isn't skin either)
+  for (let p = 0; p < size * size; p++) if (bad[p] === 1) {
+    const x = p % size, y = (p - x) / size;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < size && Y < size && !bad[Y * size + X] && pm[Y * size + X] !== 255) bad[Y * size + X] = 2; }
+  }
+  for (let p = 0; p < size * size; p++) if (bad[p] && px[p * 4 + 3] > 200) px[p * 4 + 3] = 153;
+  return count;
+}
+
 function fillUnseen(px, size, uvs, idx, n, lab) {
   const T = idx.length / 3, acc = new Float32Array(n * 3), cnt = new Float32Array(n);
   const at = (u, v) => (Math.min(size - 1, Math.max(0, Math.floor(size - v * size))) * size + Math.min(size - 1, Math.max(0, Math.floor(u * size)))) * 4;
@@ -340,8 +392,8 @@ export async function bake(fit, renderer, size = 4096) {
     const A = new THREE.Vector4(Pv.uc, Pv.s, Pv.foot, 0), B = new THREE.Vector4(0, S.w, S.h, 8 * (S.h / 1200));
     const U = new THREE.Vector3(...C.u), D = new THREE.Vector3(...C.dir);
     uni.vA.value.push(A); uni.vB.value.push(B); uni.vU.value.push(U); uni.vDir.value.push(D);
-    // depth map at half size, read back and packed with the distance inside the cut-out
-    const dw = Math.round(S.w / 2), dh = Math.round(S.h / 2);
+    // depth map, read back and packed with the distance inside the cut-out
+    const ds = S.h > 1400 ? 2 : 1, dw = Math.round(S.w / ds), dh = Math.round(S.h / ds); // full size (visibility edges were blocky at half size)
     const rt = new THREE.WebGLRenderTarget(dw, dh, { type: THREE.FloatType, depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     const dm = new THREE.ShaderMaterial({ vertexShader: depthVS, fragmentShader: depthFS, side: THREE.DoubleSide, uniforms: { A: { value: A }, B: { value: B }, U: { value: U }, dir: { value: D } } });
     const dgeo = new THREE.BufferGeometry(); dgeo.setAttribute('position', vattr[j]); dgeo.setAttribute('grp', grpAttr); disposables.push(dgeo);
@@ -353,11 +405,11 @@ export async function bake(fit, renderer, size = 4096) {
     rt.dispose(); dm.dispose();
     const f = distanceField(S.mask, S.w, S.h), rg = new Float32Array(dw * dh * 4), oe = occlusionEdges(px, dw, dh);
     for (let r = 0; r < dh; r++) { // GL rows run bottom-up
-      const sy = Math.min(S.h - 1, (dh - 1 - r) * 2);
+      const sy = Math.min(S.h - 1, (dh - 1 - r) * ds);
       for (let x = 0; x < dw; x++) {
         const p = r * dw + x;
-        rg[p * 4] = px[p * 4]; rg[p * 4 + 1] = Math.max(0, -f[sy * S.w + Math.min(S.w - 1, x * 2)]);
-        rg[p * 4 + 2] = Math.round(px[p * 4 + 1]); rg[p * 4 + 3] = oe[p] * 2; // in full-size pixels
+        rg[p * 4] = px[p * 4]; rg[p * 4 + 1] = Math.max(0, -f[sy * S.w + Math.min(S.w - 1, x * ds)]);
+        rg[p * 4 + 2] = Math.round(px[p * 4 + 1]); rg[p * 4 + 3] = oe[p] * ds; // in full-size pixels
       }
     }
     const dt = new THREE.DataTexture(rg, dw, dh, THREE.RGBAFormat, THREE.FloatType);
@@ -400,8 +452,9 @@ export async function bake(fit, renderer, size = 4096) {
   const out = new OffscreenCanvas(size, size), ag = out.getContext('2d'), img = ag.createImageData(size, size);
   const rowBytes = size * 4;
   for (let r = 0; r < size; r++) img.data.set(buf.subarray(r * rowBytes, (r + 1) * rowBytes), (size - 1 - r) * rowBytes);
+  const nonSkin = dropNonSkin(img.data, size, uvs, triPart);
   fillUnseen(img.data, size, uvs, idx, pos.length / 3, lab);
   for (let k = 3; k < img.data.length; k += 4) if (img.data[k] < 255) { if (img.data[k]) { img.data[k] = 255; continue; } img.data[k - 3] = overall[0]; img.data[k - 2] = overall[1]; img.data[k - 1] = overall[2]; img.data[k] = 255; }
   ag.putImageData(img, 0, 0);
-  return { positions, normals: nrm, uvs, atlas: out, views: use.length, parts: triPart };
+  return { positions, normals: nrm, uvs, atlas: out, views: use.length, parts: triPart, nonSkin: nonSkin / (size * size) };
 }

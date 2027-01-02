@@ -323,14 +323,19 @@ function genitalModel(rest, gen, k) {
     for (const i of verts) {
       const ox = rest[i * 3], oy = rest[i * 3 + 1], oz = orig[i];
       const dx = (ox - A[0]) * p.kx, dy = (oy - A[1]) * p.ky, dz = (oz - A[2]) * p.kz;
-      const tx = A[0] + dx, ty = A[1] + (p.ty || 0) + dy * c + dz * s, tz = A[2] + (p.tz || 0) + dz * c - dy * s;
+      let tx = A[0] + dx, ty = A[1] + (p.ty || 0) + dy * c + dz * s;
+      const tz = A[2] + (p.tz || 0) + dz * c - dy * s;
+      if (p.roll || p.sx) { // sideways: swing about the base (positive toward the person's left), then shift
+        const rr = ((p.roll || 0) * Math.PI) / 180, ex = tx - A[0], ey = ty - A[1] - (p.ty || 0);
+        tx = A[0] + (p.sx || 0) + ex * Math.cos(rr) - ey * Math.sin(rr); ty = A[1] + (p.ty || 0) + ex * Math.sin(rr) + ey * Math.cos(rr);
+      }
       // blend: full transform on the genitals, fading to the plain surface at the edges
       out[i * 3] = base[i * 3] + w[i] * (tx - ox);
       out[i * 3 + 1] = base[i * 3 + 1] + w[i] * (ty - oy);
       out[i * 3 + 2] = base[i * 3 + 2] + (oz - rest[i * 3 + 2]) + w[i] * (tz - oz);
     }
   };
-  return { A, top, ylo, zone, verts, apply };
+  return { A, top, ylo, zone, verts, apply, w };
 }
 
 // Search the transform whose outline best matches the cut-outs in a window around the
@@ -386,6 +391,93 @@ function fitGenitals(G, base, out, idx, views, P) {
   }
   G.apply(base, out, p);
   return { ...p, overlap: best };
+}
+
+// The outlines can't see where the genitals sit in front of the body (seen from the
+// front they're inside the outline) or whether they hang to one side. The frames can:
+// with the genitals in the right place, the front frame and the frames a little to
+// either side show the same colours at each point of their surface; anywhere else,
+// each frame shows a different patch of skin behind. So search the sideways shift and
+// swing, the height and the hang angle for the best agreement (normalised
+// correlation of the colours, frame against frame).
+function alignGenitals(G, flat, pos, nrm, views, P, used, gp) {
+  const anchors = used.map((i) => [i, Math.abs(wrap(views[i].cam.yaw)) - 40 * (views[i].fit ?? 0)]).sort((a, b) => a[1] - b[1]);
+  if (!anchors.length || !G.verts.length) return null;
+  const a = anchors[0][0], ya = views[a].cam.yaw;
+  const nbs = used.filter((i) => { const d = Math.abs(wrap(views[i].cam.yaw - ya)); return i !== a && d >= 8 && d <= 60; })
+    .sort((i, j) => Math.abs(Math.abs(wrap(views[i].cam.yaw - ya)) - 25) - Math.abs(Math.abs(wrap(views[j].cam.yaw - ya)) - 25)).slice(0, 6);
+  if (nbs.length < 1) return null;
+  const all = [a, ...nbs], w = G.w;
+  const sv = G.verts.filter((i) => w[i] > 0.3);
+  if (sv.length < 30) return null;
+  const meshOf = (i) => views[i].pos || pos;
+  // each frame's image around the groin, slightly blurred (tracking is never exact)
+  const img = {};
+  for (const i of all) {
+    const S = views[i].seg, Pi = P[i], c = views[i].cam, m = meshOf(i);
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const v of sv) { const u = Pi.uc + (c.u[0] * m[v * 3] + c.u[2] * m[v * 3 + 2]) / Pi.s, vv = Pi.foot - m[v * 3 + 1] / Pi.s; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, vv); v1 = Math.max(v1, vv); }
+    const pad = 0.12 / Pi.s;
+    const x0 = Math.max(0, Math.floor(u0 - pad)), y0 = Math.max(0, Math.floor(v0 - pad)), x1 = Math.min(S.w, Math.ceil(u1 + pad)), y1 = Math.min(S.h, Math.ceil(v1 + pad));
+    if (x1 - x0 < 8 || y1 - y0 < 8 || !S.img) return null;
+    const cw = x1 - x0, ch = y1 - y0, cv = new OffscreenCanvas(cw, ch), g = cv.getContext('2d', { willReadFrequently: true });
+    const k = S.img.height / S.h; // image pixels per cut-out pixel
+    g.filter = `blur(${Math.max(1, 0.004 / Pi.s).toFixed(1)}px)`;
+    g.drawImage(S.img, x0 * k, y0 * k, cw * k, ch * k, 0, 0, cw, ch);
+    img[i] = { d: g.getImageData(0, 0, cw, ch).data, x0, y0, cw, ch };
+  }
+  const tmp = pos.slice(), col = all.map(() => new Float32Array(sv.length * 3)), ok = all.map(() => new Uint8Array(sv.length));
+  const sample = (I, u, v, out, o) => {
+    const x = u - I.x0 - 0.5, y = v - I.y0 - 0.5, X = Math.floor(x), Y = Math.floor(y);
+    if (X < 0 || Y < 0 || X >= I.cw - 1 || Y >= I.ch - 1) return false;
+    const fx = x - X, fy = y - Y;
+    for (let c = 0; c < 3; c++) {
+      const p = (Y * I.cw + X) * 4 + c;
+      out[o + c] = (I.d[p] * (1 - fx) + I.d[p + 4] * fx) * (1 - fy) + (I.d[p + I.cw * 4] * (1 - fx) + I.d[p + I.cw * 4 + 4] * fx) * fy;
+    }
+    return true;
+  };
+  const score = (p) => {
+    G.apply(flat, tmp, p);
+    all.forEach((i, j) => {
+      const Pi = P[i], c = views[i].cam, m = meshOf(i), I = img[i];
+      sv.forEach((v, t) => {
+        ok[j][t] = 0;
+        if (nrm[v * 3] * c.dir[0] + nrm[v * 3 + 2] * c.dir[2] < 0.15) return; // facing away from this frame
+        const x = m[v * 3] + tmp[v * 3] - pos[v * 3], y = m[v * 3 + 1] + tmp[v * 3 + 1] - pos[v * 3 + 1], z = m[v * 3 + 2] + tmp[v * 3 + 2] - pos[v * 3 + 2];
+        if (sample(I, Pi.uc + (c.u[0] * x + c.u[2] * z) / Pi.s, Pi.foot - y / Pi.s, col[j], t * 3)) ok[j][t] = 1;
+      });
+    });
+    let s = 0, ws = 0;
+    for (let j = 1; j < all.length; j++) {
+      const idx = []; for (let t = 0; t < sv.length; t++) if (ok[0][t] && ok[j][t]) idx.push(t);
+      if (idx.length < 30) continue;
+      let r = 0;
+      for (let c = 0; c < 3; c++) {
+        let ma = 0, mb = 0; for (const t of idx) { ma += col[0][t * 3 + c]; mb += col[j][t * 3 + c]; } ma /= idx.length; mb /= idx.length;
+        let sab = 0, saa = 0, sbb = 0; for (const t of idx) { const da = col[0][t * 3 + c] - ma, db = col[j][t * 3 + c] - mb; sab += da * db; saa += da * da; sbb += db * db; }
+        r += sab / Math.sqrt(saa * sbb + 1e-6) / 3;
+      }
+      s += r * idx.length; ws += idx.length;
+    }
+    if (!ws) return -1;
+    return s / ws - 0.5 * Math.abs(p.sx) - 0.004 * Math.abs(p.roll) - 0.004 * Math.abs(p.deg - gp.deg) - 0.5 * Math.abs(p.ty - gp.ty);
+  };
+  const p0 = { ...gp, sx: 0, roll: 0 }, before = score(p0);
+  // coarse grid over the sideways shift and swing, then coordinate descent on all four
+  let best = before, p = { ...p0 };
+  for (let sx = -0.06; sx <= 0.0601; sx += 0.01) for (let roll = -30; roll <= 30; roll += 10) { const q = { ...p0, sx, roll }, s = score(q); if (s > best) { best = s; p = q; } }
+  const range = { sx: [-0.08, 0.08], roll: [-30, 30], ty: [gp.ty - 0.025, gp.ty + 0.025], deg: [gp.deg - 25, gp.deg + 25] }, step = { sx: 0.005, roll: 5, ty: 0.006, deg: 6 };
+  for (let pass = 0; pass < 3; pass++) {
+    for (const key of Object.keys(step)) for (const dir of [1, -1]) for (;;) {
+      const old = p[key], nv = Math.min(range[key][1], Math.max(range[key][0], old + dir * step[key]));
+      if (nv === old) break;
+      p[key] = nv; const s = score(p);
+      if (s > best + 1e-5) best = s; else { p[key] = old; break; }
+    }
+    for (const key in step) step[key] /= 2;
+  }
+  return { p, before, after: best, frames: all.length };
 }
 
 // ------------------------------------------------------------------ fitting
@@ -609,7 +701,19 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
   cx /= nc || 1; cz /= nc || 1;
   const head = new Float32Array(n);
   for (let i = 0; i < n; i++) head[i] = smooth(0.82 * H, 0.86 * H, posed[i * 3 + 1]) * (1 - smooth(0.13, 0.18, Math.hypot(posed[i * 3] - cx, posed[i * 3 + 2] - cz)));
-  const iters = 6, CAP = 0.03, IGNORE = 0.025, used = live();
+  // hands keep the template's shape (fingers are too thin for an outline to shape:
+  // the fit only mangled them); arms may move less than the torso and legs
+  const keep = new Float32Array(n), cap = new Float32Array(n);
+  {
+    const jh = [J['left hand'], J['right hand']];
+    for (let i = 0; i < n; i++) {
+      const x = rest[i * 3], y = rest[i * 3 + 1], z = rest[i * 3 + 2];
+      keep[i] = Math.max(...jh.map((w) => 1 - smooth(0.0, 0.04, Math.hypot(x - w[0], y - w[1], z - w[2]) - 0.05)));
+      const arm = Math.min(1, Wt[i * NB + 1] + Wt[i * NB + 2] + Wt[i * NB + 3] + Wt[i * NB + 4]);
+      cap[i] = 0.03 - 0.012 * arm;
+    }
+  }
+  const iters = 6, IGNORE = 0.025, used = live();
   const Dx = new Float32Array(n), Dz = new Float32Array(n), Wv = new Float32Array(n);
   let hx = 0, hz = 0; // the head's overall shift (it moves as a whole)
   for (let it = 0; it < iters; it++) {
@@ -647,18 +751,33 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
       if (den[i] <= 1e-4) continue;
       const g = Math.min(1, den[i] * 4) / den[i], dx = nx[i] * g, dz = nz[i] * g, l = Math.hypot(dx, dz);
       if (l < 1e-6) continue;
-      const face = smooth(0.2, 0.6, Math.abs((nrm[i * 3] * dx + nrm[i * 3 + 2] * dz) / l)), kk = 0.7 * face * (1 - G.zone[i]) * (1 - head[i]);
+      const face = smooth(0.2, 0.6, Math.abs((nrm[i * 3] * dx + nrm[i * 3 + 2] * dz) / l)), kk = 0.7 * face * (1 - G.zone[i]) * (1 - head[i]) * (1 - keep[i]);
       pos[i * 3] += dx * kk; pos[i * 3 + 2] += dz * kk;
     }
     for (let i = 0; i < n; i++) {
       const dx = pos[i * 3] - posed[i * 3], dz = pos[i * 3 + 2] - posed[i * 3 + 2], l = Math.hypot(dx, dz);
-      if (l > CAP) { pos[i * 3] = posed[i * 3] + (dx * CAP) / l; pos[i * 3 + 2] = posed[i * 3 + 2] + (dz * CAP) / l; }
+      const C = cap[i] * (1 - keep[i]) + 1e-4;
+      if (l > C) { pos[i * 3] = posed[i * 3] + (dx * C) / l; pos[i * 3 + 2] = posed[i * 3 + 2] + (dz * C) / l; }
     }
     laplacianSmooth(pos, adj, 1, 0.5); laplacianSmooth(pos, adj, 1, -0.53); // Taubin: smooths without shrinking
     for (let i = 0; i < n; i++) if (head[i] > 0) {
       pos[i * 3] += (posed[i * 3] + hx - pos[i * 3]) * head[i]; pos[i * 3 + 1] += (posed[i * 3 + 1] - pos[i * 3 + 1]) * head[i]; pos[i * 3 + 2] += (posed[i * 3 + 2] + hz - pos[i * 3 + 2]) * head[i];
     }
     progress(`Shaping the body to the outlines… ${Math.round(((it + 1) / iters) * 100)}%`); await tick();
+  }
+  // distortions: the shape change (not the surface itself, which keeps the template's
+  // detail) should vary smoothly over the body. Where it jumps from one spot to its
+  // neighbours (a dent or spike where a cut-out was wrong), it's replaced with its
+  // neighbourhood's average.
+  {
+    const D = [0, 1, 2].map((c) => { const a = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = pos[i * 3 + c] - posed[i * 3 + c]; return a; });
+    const S = D.map((a) => relax(a, adj, 8));
+    for (let i = 0; i < n; i++) {
+      if (G.zone[i] > 0) continue;
+      const e = Math.hypot(D[0][i] - S[0][i], D[1][i] - S[1][i], D[2][i] - S[2][i]);
+      const t = smooth(0.004, 0.01, e); // up to 4 mm is real shape; from 1 cm it's a glitch
+      for (let c = 0; c < 3; c++) pos[i * 3 + c] = posed[i * 3 + c] + D[c][i] + (S[c][i] - D[c][i]) * t;
+    }
   }
   recentre(pos, R6);
   // 4. genitals: the template's own, put back and sized to the person's outlines
@@ -703,6 +822,17 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
     views[i].pos = frameMesh(qi, m);
     await tick();
   }
+  // 6. genitals placed where the frames agree on their colours
+  progress('Lining the genitals up with the frames…'); await tick();
+  let gp2 = gp;
+  const al = alignGenitals(G, flat, pos, vertexNormals(pos, T.idx), views, P, used, gp);
+  if (al && al.after > al.before + 0.02) {
+    const old = pos.slice();
+    G.apply(flat, pos, al.p);
+    for (const i of used) if (views[i].pos) for (const v of G.verts) for (let c = 0; c < 3; c++) views[i].pos[v * 3 + c] += pos[v * 3 + c] - old[v * 3 + c];
+    gp2 = { ...gp, ...al.p };
+  }
+  if (al) gp2 = { ...gp2, photo: { before: +al.before.toFixed(3), after: +al.after.toFixed(3), frames: al.frames } };
   const meshOf = (i) => views[i].pos || pos;
   const mean = (arr) => used.reduce((s, i) => s + arr(i), 0) / used.length;
   const finalIou = mean((i) => iou(fillTris(meshOf(i), T.idx, R6[i], tbuf[i]), R6[i].m));
@@ -727,7 +857,7 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
   const poseIou6 = mean((i) => iou(fillTris(posed, T.idx, R6[i], tbuf[i]), R6[i].m));
   // prior: the posed template before shaping. Shaping follows the cut-outs (errors
   // included), so a prior built from it would confirm the cut-outs' own mistakes.
-  return { pos, idx: T.idx, normals: vertexNormals(pos, T.idx), P, views, pose: q, genital: gp, prior, sharp, anchor, parts: label, overlap: { pose: poseIou6, shape: finalIou } };
+  return { pos, idx: T.idx, normals: vertexNormals(pos, T.idx), P, views, pose: q, genital: gp2, prior, sharp, anchor, parts: label, overlap: { pose: poseIou6, shape: finalIou } };
 }
 
 // The posed (unshaped) body's outline in view i, at a given resolution of that image:
