@@ -340,7 +340,10 @@ function genitalModel(rest, gen, k) {
 
 // Search the transform whose outline best matches the cut-outs in a window around the
 // groin, mostly from the side views (where the genitals stand out from the body).
-function fitGenitals(G, base, out, idx, views, P) {
+// meshOf(i): view i's own tracked body (arms as they were in that frame); arm: arm
+// and hand vertices, whose surroundings are left out of the score (a hand hanging by
+// the groin in a side view must not be taken for the penis).
+function fitGenitals(G, base, out, idx, views, P, meshOf = () => base, arm = null) {
   const def = { kx: 1, ky: 1, kz: 1, deg: 0, ty: 0, tz: 0 };
   if (!G.verts.length) return def;
   const box = { y0: G.ylo - 0.2, y1: G.top + 0.03 };
@@ -358,17 +361,29 @@ function fitGenitals(G, base, out, idx, views, P) {
     const yA = (R.P.foot - box.y1 / R.P.s) * R.fy, yB = (R.P.foot - box.y0 / R.P.s) * R.fy;
     const corners = side ? [[0, G.A[2] - 0.12], [0, G.A[2] + 0.3]] : [[-0.14, 0], [0.14, 0]];
     const us = corners.map(([x, z]) => (R.P.uc + (R.c.u[0] * x + R.c.u[2] * z) / R.P.s) * R.fx);
-    return { R, x0: Math.max(0, Math.floor(Math.min(...us))), x1: Math.min(R.w - 1, Math.ceil(Math.max(...us))), y0: Math.max(0, Math.floor(yA)), y1: Math.min(R.h - 1, Math.ceil(yB)), wt, buf: new Uint8Array(R.w * R.h) };
+    return { i, R, x0: Math.max(0, Math.floor(Math.min(...us))), x1: Math.min(R.w - 1, Math.ceil(Math.max(...us))), y0: Math.max(0, Math.floor(yA)), y1: Math.min(R.h - 1, Math.ceil(yB)), wt, buf: new Uint8Array(R.w * R.h) };
   });
   // Only pixels the body without genitals doesn't already cover count: elsewhere the
   // outline says nothing about the genitals, and thigh pixels would swamp the score.
-  for (const V of W) { V.free = fillTris(base, sub, V.R).map((v) => 1 - v); }
+  for (const V of W) {
+    const B = meshOf(V.i);
+    V.base = B; V.out = B.slice();
+    V.free = fillTris(B, sub, V.R).map((v) => 1 - v);
+    if (arm) { // 3 cm around the arm and hand
+      const rp = Math.ceil(0.03 / (V.R.P.s / V.R.fx)), { w, h } = V.R;
+      for (let k = 0; k < arm.length; k += 2) {
+        const [u, v] = px(V.R, B, arm[k]), X = Math.round(u), Y = Math.round(v);
+        if (X < V.x0 - rp || X > V.x1 + rp || Y < V.y0 - rp || Y > V.y1 + rp) continue;
+        for (let y = Math.max(0, Y - rp); y <= Math.min(h - 1, Y + rp); y++) for (let x = Math.max(0, X - rp); x <= Math.min(w - 1, X + rp); x++) V.free[y * w + x] = 0;
+      }
+    }
+  }
   out.set(base);
   const score = (p) => {
-    G.apply(base, out, p);
     let s = 0, ws = 0;
     for (const V of W) {
-      const m = fillTris(out, sub, V.R, V.buf); let I = 0, U = 0;
+      G.apply(V.base, V.out, p);
+      const m = fillTris(V.out, sub, V.R, V.buf); let I = 0, U = 0;
       for (let y = V.y0; y <= V.y1; y++) for (let x = V.x0; x <= V.x1; x++) { const p0 = y * V.R.w + x; if (!V.free[p0]) continue; const a = m[p0], b = V.R.m[p0]; I += a & b; U += a | b; }
       s += (U ? I / U : 1) * V.wt; ws += V.wt;
     }
@@ -376,7 +391,7 @@ function fitGenitals(G, base, out, idx, views, P) {
     const reg = 0.02 * (Math.abs(Math.log(p.kx)) + Math.abs(Math.log(p.ky)) + Math.abs(Math.log(p.kz))) + 0.0003 * Math.abs(p.deg) + 0.5 * (Math.abs(p.ty) + Math.abs(p.tz));
     return s / ws - reg;
   };
-  const p = { ...def }, range = { ky: [0.6, 2.2], kz: [0.5, 2.5], kx: [0.7, 1.6], deg: [-25, 75], ty: [-0.05, 0.05], tz: [-0.03, 0.04] }, step = { ky: 0.2, kz: 0.2, kx: 0.15, deg: 12, ty: 0.016, tz: 0.012 };
+  const p = { ...def }, range = { ky: [0.45, 1.8], kz: [0.45, 2.5], kx: [0.6, 1.6], deg: [-25, 75], ty: [-0.05, 0.05], tz: [-0.03, 0.04] }, step = { ky: 0.2, kz: 0.2, kx: 0.15, deg: 12, ty: 0.016, tz: 0.012 };
   let best = score(p);
   for (let pass = 0; pass < 4; pass++) {
     for (const key of ['ty', 'tz', 'ky', 'kz', 'deg', 'kx']) for (const dir of [1, -1]) {
@@ -389,6 +404,9 @@ function fitGenitals(G, base, out, idx, views, P) {
     }
     for (const key in step) step[key] /= 2;
   }
+  // the outline barely shows the genitals (hanging close to the body, or a hand in the
+  // way): keep the template's proportions and let the frames' colours decide (alignGenitals)
+  if (best < 0.25) Object.assign(p, { kx: 1, ky: 1, kz: 1, deg: 0, ty: 0, tz: 0 });
   G.apply(base, out, p);
   return { ...p, overlap: best };
 }
@@ -461,13 +479,13 @@ function alignGenitals(G, flat, pos, nrm, views, P, used, gp) {
       s += r * idx.length; ws += idx.length;
     }
     if (!ws) return -1;
-    return s / ws - 0.5 * Math.abs(p.sx) - 0.004 * Math.abs(p.roll) - 0.004 * Math.abs(p.deg - gp.deg) - 0.5 * Math.abs(p.ty - gp.ty);
+    return s / ws - 0.5 * Math.abs(p.sx) - 0.004 * Math.abs(p.roll) - 0.004 * Math.abs(p.deg - gp.deg) - 0.5 * Math.abs(p.ty - gp.ty) - 0.03 * (Math.abs(Math.log(p.ky / gp.ky)) + Math.abs(Math.log(p.kx / gp.kx)) + Math.abs(Math.log(p.kz / gp.kz)));
   };
   const p0 = { ...gp, sx: 0, roll: 0 }, before = score(p0);
   // coarse grid over the sideways shift and swing, then coordinate descent on all four
   let best = before, p = { ...p0 };
-  for (let sx = -0.06; sx <= 0.0601; sx += 0.01) for (let roll = -30; roll <= 30; roll += 10) { const q = { ...p0, sx, roll }, s = score(q); if (s > best) { best = s; p = q; } }
-  const range = { sx: [-0.08, 0.08], roll: [-30, 30], ty: [gp.ty - 0.025, gp.ty + 0.025], deg: [gp.deg - 25, gp.deg + 25] }, step = { sx: 0.005, roll: 5, ty: 0.006, deg: 6 };
+  for (const ky of [0.6, 0.8, 1]) for (let sx = -0.06; sx <= 0.0601; sx += 0.01) for (let roll = -30; roll <= 30; roll += 10) { const q = { ...p0, ky: gp.ky * ky, sx, roll }, s = score(q); if (s > best) { best = s; p = q; } }
+  const range = { sx: [-0.08, 0.08], roll: [-30, 30], ty: [gp.ty - 0.025, gp.ty + 0.025], deg: [gp.deg - 25, gp.deg + 25], ky: [0.45, 1.8], kx: [0.6, 1.6], kz: [0.45, 2.5] }, step = { sx: 0.005, roll: 5, ty: 0.006, deg: 6, ky: 0.1, kx: 0.1, kz: 0.1 };
   for (let pass = 0; pass < 3; pass++) {
     for (const key of Object.keys(step)) for (const dir of [1, -1]) for (;;) {
       const old = p[key], nv = Math.min(range[key][1], Math.max(range[key][0], old + dir * step[key]));
@@ -780,10 +798,7 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
     }
   }
   recentre(pos, R6);
-  // 4. genitals: the template's own, put back and sized to the person's outlines
-  progress('Matching the genital shape to the side views…'); await tick();
-  const flat = pos.slice(), gp = fitGenitals(G, flat, pos, T.idx, views, P);
-  const prior = posed.slice(); G.apply(posed, prior, { ...gp, ky: gp.ky * 1.2, kz: gp.kz * 1.25 }); // generous, for the cut-out guide
+  const flat = pos.slice(); // the body with the genitals still flattened
 
   // 5. tracking: people move a little between frames (arms drift, the body sways on
   // the spot while turning). One shared body shape, but each frame gets its own arm and
@@ -822,6 +837,14 @@ export async function fitBody(viewsIn, H, progress = () => {}, opts = {}) {
     views[i].pos = frameMesh(qi, m);
     await tick();
   }
+  // 4. genitals: the template's own, put back and sized to the person's outlines,
+  // against each side view's own tracked body (after tracking, so a hand hanging by
+  // the groin is where it really was)
+  progress('Matching the genital shape to the side views…'); await tick();
+  const armV = []; for (let i = 0; i < n; i++) if (Wt[i * NB + 1] + Wt[i * NB + 2] + Wt[i * NB + 3] + Wt[i * NB + 4] > 0.5) armV.push(i);
+  const gp = fitGenitals(G, flat, pos, T.idx, views, P, (i) => views[i].pos || flat, armV);
+  for (const i of used) if (views[i].pos) G.apply(views[i].pos, views[i].pos, gp);
+  const prior = posed.slice(); G.apply(posed, prior, { ...gp, ky: gp.ky * 1.2, kz: gp.kz * 1.25 }); // generous, for the cut-out guide
   // 6. genitals placed where the frames agree on their colours
   progress('Lining the genitals up with the frames…'); await tick();
   let gp2 = gp;

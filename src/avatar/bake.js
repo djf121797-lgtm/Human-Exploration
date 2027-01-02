@@ -102,13 +102,13 @@ function bakeFS(NV) {
     // overlaps another in the frame: a part tracked a few centimetres off would
     // otherwise paint its neighbour (hands on thighs)
     float own = dv.b < 0.5 || abs(dv.b - vGrp) < 0.5 ? 1.0 : 0.0;
-    float rpx = 0.035 / A.y, occ = smoothstep(0.3 * rpx, rpx, dv.a);
+    float rpx = 0.05 / A.y, occ = smoothstep(0.3 * rpx, rpx, dv.a);
     edge *= own * occ;
     vec2 rel = vec2((u - vCrop[${i}].x) / vCrop[${i}].z, (w - vCrop[${i}].y) / vCrop[${i}].w);
     vec3 col = texture2D(atlas, vCell[${i}].xy + clamp(rel, 0.0, 1.0) * vCell[${i}].zw).rgb * vGain[${i}];
     vec3 raw = col / vGain[${i}];
     float notRoom = vRoom[${i}].w > 0.0 ? smoothstep(0.6, 1.0, distance(raw, vRoom[${i}].rgb) / vRoom[${i}].w) : 1.0;
-    float wt = pow(max(nd, 0.0), 9.0) * vis * edge * notRoom; // sharp: the frame facing a spot most squarely dominates
+    float wt = pow(max(nd, 0.0), mix(5.0, 9.0, sharp)) * vis * edge * notRoom; // the frames facing a spot most squarely count most; several share, so one bad frame is outvoted
     // the front frame owns the face's whole front half, depth check or not (the
     // template's eye sockets and brow would otherwise hand spots to other frames)
     if (${i} == anchorView && vAnc > 0.0) { float own = vAnc * smoothstep(0.1, 0.4, nd); wt = mix(wt, 1e4 * max(nd, 0.02) * edge, own); }
@@ -171,106 +171,187 @@ void main() {
 // the seen texels next to it, vertices with none take their neighbours' colours (spread
 // over the mesh, only within the same object, so a thigh is never filled from a hand),
 // and the unseen texels of each triangle are painted from its corners.
-// Skin that isn't skin: wall showing through a gap the cut-out missed (white, grey or
-// the wall's tint), painted onto an arm or the side of the head. The body's skin colour
-// is learned from the chest, belly and thighs (hue only, so shading doesn't matter);
-// any bright texel far from that hue, on any part, is marked unseen and gets filled
-// from the surrounding skin of the same object like skin no frame saw. Dark texels
-// (hair, beard, shadow) are left alone.
-function dropNonSkin(px, size, uvs, triPart) {
-  const T = triPart.length, pm = new Uint8Array(size * size).fill(255);
-  for (let t = 0; t < T; t++) { // which part each texel belongs to
-    const U = [uvs[t * 6] * size, uvs[t * 6 + 2] * size, uvs[t * 6 + 4] * size], V = [size - uvs[t * 6 + 1] * size, size - uvs[t * 6 + 3] * size, size - uvs[t * 6 + 5] * size];
-    const det = (V[1] - V[2]) * (U[0] - U[2]) + (U[2] - U[1]) * (V[0] - V[2]); if (Math.abs(det) < 1e-12) continue;
-    const x0 = Math.max(0, Math.floor(Math.min(...U)) - 1), x1 = Math.min(size - 1, Math.ceil(Math.max(...U)) + 1), y0 = Math.max(0, Math.floor(Math.min(...V)) - 1), y1 = Math.min(size - 1, Math.ceil(Math.max(...V)) + 1);
+// ------------------------------------------------------------------ after the bake
+// Each triangle has its own patch of the texture, with a margin around it (the viewer
+// blends margins in when the model is seen from further away). Every fix made after the
+// bake works texel by texel through the triangle that owns the texel (the one it lies
+// furthest inside, margin included), so a fix never borrows colour from a neighbouring
+// patch, which may belong to a far-away part of the body.
+function ownerMap(uvs, size) {
+  const T = uvs.length / 6, own = new Int32Array(size * size).fill(-1), depth = new Float32Array(size * size).fill(-1e9);
+  const U = new Float32Array(T * 3), V = new Float32Array(T * 3), D = new Float32Array(T);
+  for (let t = 0; t < T; t++) {
+    for (let e = 0; e < 3; e++) { U[t * 3 + e] = uvs[t * 6 + e * 2] * size; V[t * 3 + e] = size - uvs[t * 6 + e * 2 + 1] * size; }
+    const u0 = U[t * 3], u1 = U[t * 3 + 1], u2 = U[t * 3 + 2], v0 = V[t * 3], v1 = V[t * 3 + 1], v2 = V[t * 3 + 2];
+    D[t] = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2);
+    if (Math.abs(D[t]) < 1e-12) continue;
+    const x0 = Math.max(0, Math.floor(Math.min(u0, u1, u2)) - 3), x1 = Math.min(size - 1, Math.ceil(Math.max(u0, u1, u2)) + 3), y0 = Math.max(0, Math.floor(Math.min(v0, v1, v2)) - 3), y1 = Math.min(size - 1, Math.ceil(Math.max(v0, v1, v2)) + 3);
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const X = x + 0.5, Y = y + 0.5;
-      const l0 = ((V[1] - V[2]) * (X - U[2]) + (U[2] - U[1]) * (Y - V[2])) / det, l1 = ((V[2] - V[0]) * (X - U[2]) + (U[0] - U[2]) * (Y - V[2])) / det;
-      if (l0 >= -0.2 && l1 >= -0.2 && 1 - l0 - l1 >= -0.2) pm[y * size + x] = triPart[t];
+      const l0 = ((v1 - v2) * (X - u2) + (u2 - u1) * (Y - v2)) / D[t], l1 = ((v2 - v0) * (X - u2) + (u0 - u2) * (Y - v2)) / D[t], m = Math.min(l0, l1, 1 - l0 - l1);
+      const p = y * size + x; if (m > depth[p]) { depth[p] = m; own[p] = t; }
     }
   }
-  const trusted = new Set(['Chest', 'Abdomen', 'Left thigh', 'Right thigh'].map((nm) => PARTS.findIndex((p) => p.name === nm)));
-  const gen = new Set(PARTS.map((p, i) => (p.object === OBJECTS.indexOf('Genitals') ? i : -1)).filter((i) => i >= 0));
-  const chroma = (k) => { const s = px[k] + px[k + 1] + px[k + 2] + 1; return [px[k] / s, px[k + 2] / s, s / 3]; };
-  const R = [], B = [], L = [];
-  for (let p = 0; p < size * size; p += 7) { const k = p * 4; if (px[k + 3] > 200 && trusted.has(pm[p])) { const [rn, bn, l] = chroma(k); R.push(rn); B.push(bn); L.push(l); } }
-  if (R.length < 500) return 0;
-  const med = (a) => { const s = Float32Array.from(a).sort(); return s[s.length >> 1]; };
-  const r0 = med(R), b0 = med(B), l0 = med(L);
-  const D = R.map((rn, i) => (L[i] >= 0.6 * l0 ? Math.hypot(rn - r0, B[i] - b0) : -1)).filter((d) => d >= 0).sort((a, c) => a - c);
-  // skin varies a little in hue (redder hands, paler soles); white wall is ~0.15 away
-  // (from the typical spread: the sample itself may hold some wall, so no high percentiles)
-  const thr = Math.min(0.075, Math.max(0.05, D[D.length >> 1] * 3.5));
-  // too blue for skin (grey, pink, lilac wall): shading and hairs never add blue
-  const Bx = B.map((bn, i) => (L[i] >= 0.6 * l0 ? bn - b0 : -1)).filter((d) => d > -1).sort((a, c) => a - c);
-  const bthr = Math.min(0.045, Math.max(0.028, Bx[Math.floor(Bx.length * 0.75)] * 3));
-  const bad = new Uint8Array(size * size);
-  let count = 0;
-  for (let p = 0; p < size * size; p++) {
-    const k = p * 4; if (px[k + 3] <= 200 || pm[p] === 255) continue;
-    const [rn, bn, l] = chroma(k);
-    if (l < 0.35 * l0) continue; // dark: hair, beard, deep shadow
-    const d = Math.hypot(rn - r0, bn - b0), g = gen.has(pm[p]) ? 1.6 : 1;
-    // mid-dark texels count only when clearly grey or blue (wall in shadow), not brown (hair)
-    if ((l >= 0.6 * l0 && d > g * thr) || bn - b0 > g * bthr * (l >= 0.6 * l0 ? 1 : 1.3)) { bad[p] = 1; count++; }
-  }
-  // take a 2-texel margin around each patch too (its blurred rim isn't skin either)
-  for (let p = 0; p < size * size; p++) if (bad[p] === 1) {
-    const x = p % size, y = (p - x) / size;
-    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < size && Y < size && !bad[Y * size + X] && pm[Y * size + X] !== 255) bad[Y * size + X] = 2; }
-  }
-  for (let p = 0; p < size * size; p++) if (bad[p] && px[p * 4 + 3] > 200) px[p * 4 + 3] = 153;
-  return count;
+  // clamped barycentric weights of texel p in its owner triangle
+  const bary = (p, out) => {
+    const t = own[p], x = (p % size) + 0.5, y = Math.floor(p / size) + 0.5;
+    const u0 = U[t * 3], u1 = U[t * 3 + 1], u2 = U[t * 3 + 2], v0 = V[t * 3], v1 = V[t * 3 + 1], v2 = V[t * 3 + 2];
+    let l0 = Math.max(0, ((v1 - v2) * (x - u2) + (u2 - u1) * (y - v2)) / D[t]), l1 = Math.max(0, ((v2 - v0) * (x - u2) + (u0 - u2) * (y - v2)) / D[t]), l2 = Math.max(0, 1 - l0 - l1);
+    const s = l0 + l1 + l2 || 1; out[0] = l0 / s; out[1] = l1 / s; out[2] = l2 / s;
+    return t;
+  };
+  return { own, inside: (p) => depth[p] >= -0.02, bary };
 }
-
-function fillUnseen(px, size, uvs, idx, n, lab) {
-  const T = idx.length / 3, acc = new Float32Array(n * 3), cnt = new Float32Array(n);
-  const at = (u, v) => (Math.min(size - 1, Math.max(0, Math.floor(size - v * size))) * size + Math.min(size - 1, Math.max(0, Math.floor(u * size)))) * 4;
-  let unseen = 0;
-  for (let t = 0; t < T; t++) {
-    const cu = (uvs[t * 6] + uvs[t * 6 + 2] + uvs[t * 6 + 4]) / 3, cv = (uvs[t * 6 + 1] + uvs[t * 6 + 3] + uvs[t * 6 + 5]) / 3;
-    for (let e = 0; e < 3; e++) {
-      const k = at(uvs[t * 6 + e * 2] * 0.6 + cu * 0.4, uvs[t * 6 + e * 2 + 1] * 0.6 + cv * 0.4), v = idx[t * 3 + e];
-      if (px[k + 3] > 200) { acc[v * 3] += px[k]; acc[v * 3 + 1] += px[k + 1]; acc[v * 3 + 2] += px[k + 2]; cnt[v]++; } else unseen++;
-    }
+// one colour per vertex, from the texels seen clearly near it (alpha > 200), spread to
+// vertices without any from their neighbours in the same object, ring by ring
+function vertexColours(px, size, uvs, idx, n, lab, O) {
+  const T = idx.length / 3, acc = new Float32Array(n * 3), cnt = new Float32Array(n), w = [0, 0, 0];
+  for (let p = 0; p < size * size; p += 3) {
+    if (O.own[p] < 0 || px[p * 4 + 3] <= 200 || !O.inside(p)) continue;
+    const t = O.bary(p, w);
+    for (let e = 0; e < 3; e++) if (w[e] > 0.5) { const v = idx[t * 3 + e], k = p * 4; acc[v * 3] += px[k]; acc[v * 3 + 1] += px[k + 1]; acc[v * 3 + 2] += px[k + 2]; cnt[v]++; }
   }
-  if (!unseen) return;
-  // neighbours (same object only)
   const obj = (v) => (lab ? PARTS[lab[v]].object : 0), nb = Array.from({ length: n }, () => []);
-  for (let t = 0; t < T; t++) for (let e = 0; e < 3; e++) {
-    const a = idx[t * 3 + e], c = idx[t * 3 + ((e + 1) % 3)];
-    if (obj(a) === obj(c)) { nb[a].push(c); nb[c].push(a); }
-  }
+  for (let t = 0; t < T; t++) for (let e = 0; e < 3; e++) { const a = idx[t * 3 + e], c = idx[t * 3 + ((e + 1) % 3)]; if (obj(a) === obj(c)) { nb[a].push(c); nb[c].push(a); } }
   const col = new Float32Array(n * 3), known = new Uint8Array(n);
   for (let v = 0; v < n; v++) if (cnt[v]) { known[v] = 1; for (let c = 0; c < 3; c++) col[v * 3 + c] = acc[v * 3 + c] / cnt[v]; }
-  // spread outward ring by ring from the seen vertices
   let front = []; for (let v = 0; v < n; v++) if (known[v]) front.push(v);
   while (front.length) {
     const next = [];
     for (const v of front) for (const u of nb[v]) if (!known[u]) {
       let s0 = 0, s1 = 0, s2 = 0, m = 0;
-      for (const w of nb[u]) if (known[w]) { s0 += col[w * 3]; s1 += col[w * 3 + 1]; s2 += col[w * 3 + 2]; m++; }
+      for (const q of nb[u]) if (known[q] === 1) { s0 += col[q * 3]; s1 += col[q * 3 + 1]; s2 += col[q * 3 + 2]; m++; }
+      if (!m) continue;
       col[u * 3] = s0 / m; col[u * 3 + 1] = s1 / m; col[u * 3 + 2] = s2 / m; known[u] = 2; next.push(u);
     }
     for (const u of next) known[u] = 1;
     front = next;
   }
-  // paint the unseen texels of each triangle from its corners
-  for (let t = 0; t < T; t++) {
-    const U = [uvs[t * 6] * size, uvs[t * 6 + 2] * size, uvs[t * 6 + 4] * size], V = [size - uvs[t * 6 + 1] * size, size - uvs[t * 6 + 3] * size, size - uvs[t * 6 + 5] * size];
-    const x0 = Math.floor(Math.min(...U)) - 1, x1 = Math.ceil(Math.max(...U)) + 1, y0 = Math.floor(Math.min(...V)) - 1, y1 = Math.ceil(Math.max(...V)) + 1;
-    const det = (V[1] - V[2]) * (U[0] - U[2]) + (U[2] - U[1]) * (V[0] - V[2]); if (Math.abs(det) < 1e-9) continue;
-    const vs = [idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]];
-    if (!vs.every((v) => known[v])) continue;
-    for (let y = Math.max(0, y0); y <= Math.min(size - 1, y1); y++) for (let x = Math.max(0, x0); x <= Math.min(size - 1, x1); x++) {
-      const k = (y * size + x) * 4; if (px[k + 3] === 0 || px[k + 3] > 200) continue;
-      const X = x + 0.5, Y = y + 0.5;
-      const l0 = ((V[1] - V[2]) * (X - U[2]) + (U[2] - U[1]) * (Y - V[2])) / det, l1 = ((V[2] - V[0]) * (X - U[2]) + (U[0] - U[2]) * (Y - V[2])) / det, l2 = 1 - l0 - l1;
-      if (l0 < -0.15 || l1 < -0.15 || l2 < -0.15) continue;
-      for (let c = 0; c < 3; c++) px[k + c] = l0 * col[vs[0] * 3 + c] + l1 * col[vs[1] * 3 + c] + l2 * col[vs[2] * 3 + c];
-      px[k + 3] = 255;
-    }
+  return { col, known, nb, obj };
+}
+
+// Skin that isn't skin: wall showing through a gap the cut-out missed (white, grey or
+// the wall's tint), painted onto an arm or the side of the head. The body's skin colour
+// is learned from the chest, belly and thighs (hue only, so shading doesn't matter);
+// any bright texel far from that hue, on any part, is marked unseen, to be filled from
+// the surrounding skin of the same object like skin no frame saw. Dark texels (hair,
+// beard, shadow) are left alone unless clearly grey or blue.
+function dropNonSkin(px, size, triPart, O) {
+  const N = size * size, part = (p) => (O.own[p] < 0 ? 255 : triPart[O.own[p]]);
+  const trusted = new Set(['Chest', 'Abdomen', 'Left thigh', 'Right thigh'].map((nm) => PARTS.findIndex((p) => p.name === nm)));
+  const gen = new Set(PARTS.map((p, i) => (p.object === OBJECTS.indexOf('Genitals') ? i : -1)).filter((i) => i >= 0));
+  const chroma = (k) => { const s = px[k] + px[k + 1] + px[k + 2] + 1; return [px[k] / s, px[k + 2] / s, s / 3]; };
+  const R = [], B = [], L = [];
+  for (let p = 0; p < N; p += 7) { const k = p * 4; if (px[k + 3] > 200 && trusted.has(part(p))) { const [rn, bn, l] = chroma(k); R.push(rn); B.push(bn); L.push(l); } }
+  if (R.length < 500) return 0;
+  const med = (a) => { const s = Float32Array.from(a).sort(); return s[s.length >> 1]; };
+  const r0 = med(R), b0 = med(B), l0 = med(L);
+  // typical spread only (the sample itself may hold some wall, so no high percentiles)
+  const D = R.map((rn, i) => (L[i] >= 0.6 * l0 ? Math.hypot(rn - r0, B[i] - b0) : -1)).filter((d) => d >= 0).sort((a, c) => a - c);
+  const thr = Math.min(0.075, Math.max(0.05, D[D.length >> 1] * 3.5));
+  // too blue for skin (grey, pink, lilac wall): shading and hairs never add blue
+  const Bx = B.map((bn, i) => (L[i] >= 0.6 * l0 ? bn - b0 : -1)).filter((d) => d > -1).sort((a, c) => a - c);
+  const bthr = Math.min(0.045, Math.max(0.028, Bx[Math.floor(Bx.length * 0.75)] * 3));
+  const bad = new Uint8Array(N);
+  let count = 0;
+  for (let p = 0; p < N; p++) {
+    const k = p * 4; if (px[k + 3] <= 200 || O.own[p] < 0) continue;
+    const [rn, bn, l] = chroma(k);
+    if (l < 0.35 * l0) continue;
+    const d = Math.hypot(rn - r0, bn - b0), g = gen.has(part(p)) ? 1.6 : 1;
+    if ((l >= 0.6 * l0 && d > g * thr) || bn - b0 > g * bthr * (l >= 0.6 * l0 ? 1 : 1.3)) { bad[p] = 1; count++; }
   }
+  // a 2-texel rim around each patch too, within the same triangle (the rim is blurred wall)
+  for (let p = 0; p < N; p++) if (bad[p] === 1) {
+    const x = p % size, y = (p - x) / size;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= size || Y >= size) continue; const q = Y * size + X; if (!bad[q] && O.own[q] === O.own[p]) bad[q] = 2; }
+  }
+  for (let p = 0; p < N; p++) if (bad[p] && px[p * 4 + 3] > 200) px[p * 4 + 3] = 153;
+  return count;
+}
+
+// Unseen texels (and the margins of every triangle) painted from the owner triangle's
+// vertex colours.
+function fillUnseen(px, size, idx, VC, O) {
+  const w = [0, 0, 0];
+  for (let p = 0; p < size * size; p++) {
+    const k = p * 4; if (O.own[p] < 0 || px[k + 3] > 200) continue;
+    const t = O.bary(p, w), a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+    if (!VC.known[a] || !VC.known[b] || !VC.known[c]) continue;
+    for (let ch = 0; ch < 3; ch++) px[k + ch] = w[0] * VC.col[a * 3 + ch] + w[1] * VC.col[b * 3 + ch] + w[2] * VC.col[c * 3 + ch];
+    px[k + 3] = 255;
+  }
+}
+
+// Shadows: each part of the skin is painted mostly from the frames that faced it best,
+// and in those it may have faced away from the room's light (or lain in an arm's
+// shadow), leaving dark bands. Within each object, the brightness averaged over a few
+// centimetres of surface is lifted toward the object's well-lit level. Only brightening,
+// and only of patches: single hairs, pores and edges keep their contrast. The face,
+// scalp, chest, belly and genitals are left alone (hair and beard are meant to be dark).
+function evenShadows(px, size, idx, n, lab, VC, O) {
+  const skip = new Set(['Skull', 'Face', 'Chest', 'Abdomen', 'Testicles', 'Penis shaft', 'Penis head'].map((nm) => PARTS.findIndex((p) => p.name === nm)));
+  let L = new Float32Array(n); for (let v = 0; v < n; v++) L[v] = (VC.col[v * 3] + VC.col[v * 3 + 1] + VC.col[v * 3 + 2]) / 3;
+  for (let it = 0; it < 14; it++) {
+    const M = new Float32Array(n);
+    for (let v = 0; v < n; v++) { let s = L[v], m = 1; for (const u of VC.nb[v]) { s += L[u]; m++; } M[v] = s / m; }
+    L = M;
+  }
+  const gain = new Float32Array(n).fill(1), byObj = new Map();
+  for (let v = 0; v < n; v++) if (lab && !skip.has(lab[v])) { const o = VC.obj(v); if (!byObj.has(o)) byObj.set(o, []); byObj.get(o).push(L[v]); }
+  const target = new Map([...byObj].map(([o, a]) => { a.sort((x, y) => x - y); return [o, a[Math.floor(a.length * 0.7)]]; }));
+  for (let v = 0; v < n; v++) if (lab && !skip.has(lab[v]) && L[v] > 1) gain[v] = Math.min(1.6, Math.max(1, Math.pow(target.get(VC.obj(v)) / L[v], 0.9)));
+  const w = [0, 0, 0];
+  for (let p = 0; p < size * size; p++) {
+    if (O.own[p] < 0) continue;
+    const t = O.bary(p, w), g = w[0] * gain[idx[t * 3]] + w[1] * gain[idx[t * 3 + 1]] + w[2] * gain[idx[t * 3 + 2]];
+    if (g <= 1.0001) continue;
+    const k = p * 4; px[k] = Math.min(255, px[k] * g); px[k + 1] = Math.min(255, px[k + 1] * g); px[k + 2] = Math.min(255, px[k + 2] * g);
+  }
+}
+
+// Exposure: the phone re-exposes as the person turns, so frames from behind come out
+// brighter or darker than frames from the front, and where one frame's share of the
+// skin meets the next there's a band. Each pair of frames up to 60 degrees apart is
+// compared on the same spots of skin (facing both, inside both cut-outs): the median
+// colour ratio. Per-frame, per-channel gains are then solved so that every pair
+// agrees (least squares on the logs, their mean held at 1).
+function frameGains(fit, use, meshes, normals) {
+  const NV = use.length, n = normals.length / 3, img = [];
+  for (const i of use) {
+    const S = fit.views[i].seg, c = new OffscreenCanvas(S.w, S.h), g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(S.img, 0, 0, S.w, S.h); img.push(g.getImageData(0, 0, S.w, S.h).data);
+  }
+  const sample = (j, v, out) => {
+    const i = use[j], S = fit.views[i].seg, P = fit.P[i], C = fit.views[i].cam, m = meshes[j];
+    if (normals[v * 3] * C.dir[0] + normals[v * 3 + 2] * C.dir[2] < 0.45) return false;
+    const x = Math.round(P.uc + (C.u[0] * m[v * 3] + C.u[2] * m[v * 3 + 2]) / P.s), y = Math.round(P.foot - m[v * 3 + 1] / P.s);
+    if (x < 3 || y < 3 || x >= S.w - 3 || y >= S.h - 3) return false;
+    for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3], [0, 0]]) if (!S.mask[(y + dy) * S.w + x + dx]) return false; // well inside the cut-out
+    const d = img[j], k = (y * S.w + x) * 4; out[0] = d[k]; out[1] = d[k + 1]; out[2] = d[k + 2];
+    return out[0] + out[1] + out[2] > 90; // not in deep shadow
+  };
+  const pairs = [], a = [0, 0, 0], c = [0, 0, 0];
+  for (let p = 0; p < NV; p++) for (let q = p + 1; q < NV; q++) {
+    const d = Math.abs(((((fit.views[use[p]].cam.yaw - fit.views[use[q]].cam.yaw) + 180) % 360) + 360) % 360 - 180);
+    if (d > 60) continue;
+    const R = [[], [], []];
+    for (let v = 0; v < n; v += 3) if (sample(p, v, a) && sample(q, v, c)) for (let ch = 0; ch < 3; ch++) R[ch].push(Math.log((a[ch] + 4) / (c[ch] + 4)));
+    if (R[0].length < 150) continue;
+    pairs.push({ p, q, w: Math.min(1, R[0].length / 1500), r: R.map((x) => { x.sort((u, v) => u - v); return x[x.length >> 1]; }) });
+  }
+  const G = [0, 1, 2].map(() => new Float64Array(NV)); // log gains
+  for (let it = 0; it < 200; it++) for (let ch = 0; ch < 3; ch++) {
+    const g = G[ch];
+    for (let j = 0; j < NV; j++) { // Gauss-Seidel: g_p + r_pq = g_q for every pair
+      let s = 0, w = 0.02; // (a slight pull to 1 for frames with no partners)
+      for (const P of pairs) { if (P.p === j) { s += P.w * (g[P.q] - P.r[ch]); w += P.w; } else if (P.q === j) { s += P.w * (g[P.p] + P.r[ch]); w += P.w; } }
+      g[j] = s / w;
+    }
+    let mean = 0; for (let j = 0; j < NV; j++) mean += g[j]; mean /= NV;
+    for (let j = 0; j < NV; j++) g[j] -= mean;
+  }
+  return Array.from({ length: NV }, (_, j) => [0, 1, 2].map((ch) => Math.min(1.4, Math.max(0.7, Math.exp(G[ch][j])))));
 }
 
 // Distance (in depth-map pixels) to the nearest place where one object is in front of
@@ -373,7 +454,7 @@ export async function bake(fit, renderer, size = 4096) {
   const means = use.map((i) => meanColour(segOf(i)));
   const overall = [0, 1, 2].map((ch) => means.reduce((s, m) => s + m[ch], 0) / NV);
   const rooms = use.map((i, j) => new THREE.Vector4(...roomColour(segOf(i), means[j])));
-  const gains = means.map((m) => new THREE.Vector3(...m.map((v, ch) => Math.min(1.25, Math.max(0.8, overall[ch] / Math.max(1, v))))));
+  const gains = frameGains(fit, use, meshes, normals).map((g) => new THREE.Vector3(...g));
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
   const prevTarget = renderer.getRenderTarget(), prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
   const disposables = [geo];
@@ -452,8 +533,13 @@ export async function bake(fit, renderer, size = 4096) {
   const out = new OffscreenCanvas(size, size), ag = out.getContext('2d'), img = ag.createImageData(size, size);
   const rowBytes = size * 4;
   for (let r = 0; r < size; r++) img.data.set(buf.subarray(r * rowBytes, (r + 1) * rowBytes), (size - 1 - r) * rowBytes);
-  const nonSkin = dropNonSkin(img.data, size, uvs, triPart);
-  fillUnseen(img.data, size, uvs, idx, pos.length / 3, lab);
+  const O = ownerMap(uvs, size);
+  const nonSkin = dropNonSkin(img.data, size, triPart, O);
+  // the margins are rebuilt from the triangles too: mark them unseen
+  for (let p = 0; p < size * size; p++) if (O.own[p] >= 0 && !O.inside(p) && img.data[p * 4 + 3]) img.data[p * 4 + 3] = 153;
+  const VC = vertexColours(img.data, size, uvs, idx, pos.length / 3, lab, O);
+  fillUnseen(img.data, size, idx, VC, O);
+  evenShadows(img.data, size, idx, pos.length / 3, lab, VC, O);
   for (let k = 3; k < img.data.length; k += 4) if (img.data[k] < 255) { if (img.data[k]) { img.data[k] = 255; continue; } img.data[k - 3] = overall[0]; img.data[k - 2] = overall[1]; img.data[k - 1] = overall[2]; img.data[k] = 255; }
   ag.putImageData(img, 0, 0);
   return { positions, normals: nrm, uvs, atlas: out, views: use.length, parts: triPart, nonSkin: nonSkin / (size * size) };
