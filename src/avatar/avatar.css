@@ -75,5 +75,14 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 #modes button.on { background: rgba(255,255,255,0.12); color: inherit; font-weight: 600; }
 .vslot { aspect-ratio: 16 / 9; width: 100%; }
 #frames { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; margin: 8px 0; }
-#frames canvas { width: 100%; border-radius: 3px; display: block; background: #000; }
-#frames canvas.dropped { opacity: 0.25; outline: 1px solid #ff506e; }
+#frames button { padding: 0; border: 0; background: #000; border-radius: 3px; cursor: pointer; display: block; }
+#frames button:hover, #frames button:focus-visible { outline: 2px solid #5ff2e0; }
+#frames canvas { width: 100%; border-radius: 3px; display: block; }
+#frames button.dropped canvas { opacity: 0.25; }
+#frames button.dropped { outline: 1px solid #ff506e; }
+#frames button { position: relative; }
+#frames button.edited::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: #5ff2e0; }
+.vnote { margin: 0 0 8px; font-size: 12px; opacity: 0.7; }
+#ed-frame { display: inline-flex; align-items: center; gap: 6px; }
+#ed-frame[hidden] { display: none; }
+.ed-use { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; font-size: 13px; }

@@ -33,6 +33,11 @@ const edits = {}; // view -> { rect, strokes }, in fractions of the photo
 const history = {}; // view -> earlier edit states, for undo
 const cuts = {};    // view -> cached automatic cut-out for the current box
 const freshEdits = () => ({ rect: { ...DEFAULT_RECT }, strokes: [] });
+// The editor works on a photo ('front'...) or a video frame ('frame:7').
+const frameOf = (v) => (typeof v === 'string' && v.startsWith('frame:') ? +v.slice(6) : -1);
+const edImg = (v) => (frameOf(v) >= 0 ? vid.frames[frameOf(v)].bitmap : photos[v]);
+const edSeg = (v) => (frameOf(v) >= 0 ? vid.segs[frameOf(v)] : segs[v]);
+const frameEdits = (i) => edits['frame:' + i] || freshEdits();
 
 async function setPhoto(view, blob) {
   try {
@@ -46,6 +51,12 @@ async function setPhoto(view, blob) {
   refresh();
 }
 function resegment(view) {
+  const i = frameOf(view);
+  if (i >= 0) { // a video frame: the user's box and strokes on top of its automatic cut-out
+    try { vid.segs[i] = segment(vid.frames[i].bitmap, { ...frameEdits(i), ...VW, cache: vid.cuts[i] }); status(''); } catch (e) { vid.segs[i] = null; status(`Frame ${i + 1}: ${e.message}`, true); }
+    drawVideo(vid.views); refresh();
+    return;
+  }
   if (!photos[view]) return;
   try { segs[view] = segment(photos[view], { ...edits[view], cache: (cuts[view] ||= {}) }); status(''); } catch (e) { delete segs[view]; status(LABEL[view] + ': ' + e.message, true); }
   drawSlot(view);
@@ -80,10 +91,11 @@ $('slots').addEventListener('click', (e) => {
   if (b.dataset.mask) openEditor(b.dataset.mask);
 });
 $('consent').addEventListener('change', refresh);
+$('frames').addEventListener('click', (e) => { const b = e.target.closest('[data-frame]'); if (b && !vid.busy) openEditor('frame:' + b.dataset.frame); });
 
 // ------------------------------------------------------------------ input mode, video
 let mode = 'photos';
-const vid = { frames: [], segs: [], cuts: [], still: null, busy: false, name: '' };
+const vid = { frames: [], segs: [], cuts: [], skip: [], views: null, still: null, busy: false, name: '' };
 const VW = { workH: 450, paintH: 900 }; // cut-out sizes for video frames
 $('modes').addEventListener('click', (e) => {
   const b = e.target.closest('[data-mode]'); if (!b || vid.busy) return;
@@ -130,7 +142,8 @@ async function setVideo(blob) {
     const found = segsV.filter(Boolean).length;
     if (found < 12) throw new Error(`A person was found in only ${found} of ${frames.length} frames. Check that the whole body is in view.`);
     for (const f of vid.frames) f.bitmap.close?.();
-    Object.assign(vid, { frames, segs: segsV, cuts: cutsV, still: stillBackground(frames, segsV.filter(Boolean)) });
+    for (const k of Object.keys(edits)) if (frameOf(k) >= 0) { delete edits[k]; delete history[k]; }
+    Object.assign(vid, { frames, segs: segsV, cuts: cutsV, skip: [], views: null, still: stillBackground(frames, segsV.filter(Boolean)) });
     drawVideo();
     $('vpick').textContent = 'Replace';
     $('vhint').hidden = true;
@@ -139,20 +152,23 @@ async function setVideo(blob) {
   vid.busy = false; refresh();
 }
 function drawVideo(views = null) {
+  vid.views = views;
   const f0 = vid.frames[0].bitmap, cv = $('vcv'), k = Math.min(1, 480 / f0.height);
   cv.hidden = false; cv.width = Math.round(f0.width * k); cv.height = Math.round(f0.height * k);
   cv.getContext('2d').drawImage(f0, 0, 0, cv.width, cv.height);
   const strip = $('frames'); strip.innerHTML = '';
   vid.frames.forEach((f, i) => {
-    const c = document.createElement('canvas'), S = vid.segs[i], s = Math.min(1, 96 / f.bitmap.height);
+    const b = document.createElement('button'), c = document.createElement('canvas'), S = vid.segs[i], s = Math.min(1, 96 / f.bitmap.height);
+    b.dataset.frame = i; b.appendChild(c);
     c.width = Math.round(f.bitmap.width * s); c.height = Math.round(f.bitmap.height * s);
     const g = c.getContext('2d'); g.drawImage(f.bitmap, 0, 0, c.width, c.height);
     if (S) g.drawImage(tint(S), 0, 0, c.width, c.height);
     const v = views?.find((x) => x.key === 'frame' + i);
-    const off = !S || (views && (!v || v.dropped));
-    c.classList.toggle('dropped', off);
-    c.title = `Frame ${i + 1}` + (v ? ` · facing ${Math.round(v.cam.yaw)}°` : '') + (off ? ' · not used' : '');
-    strip.appendChild(c);
+    const off = !S || vid.skip[i] || (views && (!v || v.dropped));
+    b.classList.toggle('dropped', off);
+    b.classList.toggle('edited', !!edits['frame:' + i]?.strokes.length || JSON.stringify(frameEdits(i).rect) !== JSON.stringify(DEFAULT_RECT));
+    b.title = `Frame ${i + 1}` + (v ? ` · facing ${Math.round(v.cam.yaw)}°` : '') + (vid.skip[i] ? ' · skipped by you' : off ? ' · not used' : '') + ' · click to edit the cut-out';
+    strip.appendChild(b);
   });
 }
 
@@ -161,21 +177,28 @@ const ed = { view: null, tool: 'box', drag: null, pan: null, hover: null, space:
 const edCv = $('ed-cv');
 const MAX_ZOOM = 16;
 function openEditor(view) {
-  ed.view = view; ed.lastFocus = document.activeElement;
+  if (!ed.view) ed.lastFocus = document.activeElement;
+  ed.view = view;
   ed.zoom = 1; ed.px = ed.py = 0;
-  $('ed-title').textContent = 'Cut-out: ' + LABEL[view];
+  edits[view] ||= freshEdits(); history[view] ||= [];
+  const i = frameOf(view);
+  $('ed-title').textContent = i >= 0 ? `Cut-out: frame ${i + 1} of ${vid.frames.length}` : 'Cut-out: ' + LABEL[view];
+  $('ed-frame').hidden = i < 0;
+  if (i >= 0) { $('ed-use').checked = !vid.skip[i]; $('ed-prev').disabled = i === 0; $('ed-next').disabled = i === vid.frames.length - 1; }
+  $('ed-status').textContent = '';
   $('editor').hidden = false;
   $('ed-done').focus();
   drawEditor();
 }
 function closeEditor() {
   $('editor').hidden = true;
-  drawSlot(ed.view); refresh();
+  if (frameOf(ed.view) >= 0) drawVideo(vid.views); else drawSlot(ed.view);
+  refresh();
   ed.view = null; ed.lastFocus?.focus();
 }
 // where the photo sits on the editor canvas, in CSS pixels (fit × zoom, plus pan)
 function layout() {
-  const img = photos[ed.view], W = edCv.clientWidth, H = edCv.clientHeight, pad = 12;
+  const img = edImg(ed.view), W = edCv.clientWidth, H = edCv.clientHeight, pad = 12;
   const s = Math.min((W - 2 * pad) / img.width, (H - 2 * pad) / img.height) * ed.zoom;
   return { s, x: (W - img.width * s) / 2 + ed.px, y: (H - img.height * s) / 2 + ed.py, w: img.width * s, h: img.height * s };
 }
@@ -201,9 +224,9 @@ function drawEditor() {
   edCv.width = Math.round(W * dpr); edCv.height = Math.round(H * dpr);
   const g = edCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
-  const L = layout(), S = segs[ed.view], E = edits[ed.view];
+  const L = layout(), S = edSeg(ed.view), E = edits[ed.view];
   g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
-  g.drawImage(photos[ed.view], L.x, L.y, L.w, L.h);
+  g.drawImage(edImg(ed.view), L.x, L.y, L.w, L.h);
   if (S) { g.imageSmoothingEnabled = ed.zoom < 2; g.drawImage(tint(S), L.x, L.y, L.w, L.h); g.imageSmoothingEnabled = true; } // crisp mask pixels when zoomed
   const r = ed.drag?.rect || E.rect;
   g.setLineDash([8, 6]); g.lineWidth = 2; g.strokeStyle = '#5ff2e0';
@@ -274,7 +297,7 @@ function update() {
   setTimeout(() => {
     const t = performance.now();
     resegment(ed.view);
-    $('ed-status').textContent = segs[ed.view] ? `Updated in ${Math.round(performance.now() - t)} ms` : 'No person found';
+    $('ed-status').textContent = edSeg(ed.view) ? `Updated in ${Math.round(performance.now() - t)} ms` : 'No person found';
     drawEditor();
   }, 20);
 }
@@ -288,6 +311,7 @@ $('editor').addEventListener('click', (e) => {
   if (b.id === 'ed-undo' && history[ed.view].length) { edits[ed.view] = JSON.parse(history[ed.view].pop()); update(); }
   if (b.id === 'ed-reset') { history[ed.view].push(JSON.stringify(edits[ed.view])); edits[ed.view] = freshEdits(); update(); }
   if (b.id === 'ed-done') closeEditor();
+  if (b.id === 'ed-prev' || b.id === 'ed-next') { const i = frameOf(ed.view) + (b.id === 'ed-prev' ? -1 : 1); if (i >= 0 && i < vid.frames.length) { drawVideo(vid.views); openEditor('frame:' + i); } }
 });
 document.addEventListener('keydown', (e) => {
   if (!ed.view) return;
@@ -301,14 +325,17 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '+' || e.key === '=') zoomAt(1.5, ...(ed.hover || centre()));
   if (e.key === '-' || e.key === '_') zoomAt(1 / 1.5, ...(ed.hover || centre()));
   if (e.key === '0') $('ed-fit').click();
+  if (e.key === ',' && frameOf(ed.view) >= 0) $('ed-prev').click();
+  if (e.key === '.' && frameOf(ed.view) >= 0) $('ed-next').click();
   if (e.key === '[') { $('ed-size').value = +$('ed-size').value - 4; drawEditor(); }
   if (e.key === ']') { $('ed-size').value = +$('ed-size').value + 4; drawEditor(); }
 });
 document.addEventListener('keyup', (e) => { if (e.key === ' ' && ed.view) { e.preventDefault(); ed.space = false; drawEditor(); } });
 $('ed-size').addEventListener('input', drawEditor);
+$('ed-use').addEventListener('change', () => { const i = frameOf(ed.view); if (i < 0) return; vid.skip[i] = !$('ed-use').checked; drawVideo(vid.views); refresh(); });
 
 function refresh() {
-  const inputs = mode === 'photos' ? VIEWS.every((v) => segs[v]) : vid.segs.filter(Boolean).length >= 12 && !vid.busy;
+  const inputs = mode === 'photos' ? VIEWS.every((v) => segs[v]) : vid.segs.filter((S, i) => S && !vid.skip[i]).length >= 12 && !vid.busy;
   const ready = inputs && $('consent').checked;
   $('go').disabled = !ready;
   $('go').textContent = result ? 'Regenerate model' : 'Generate model';
@@ -395,7 +422,7 @@ async function generate() {
     const height = +$('height').value / 100;
     let r;
     if (mode === 'video') {
-      const idx = vid.segs.map((S, i) => (S ? i : -1)).filter((i) => i >= 0);
+      const idx = vid.segs.map((S, i) => (S && !vid.skip[i] ? i : -1)).filter((i) => i >= 0);
       r = await reconstruct(idx.map((i) => ({ key: 'frame' + i, seg: vid.segs[i], cam: camera(0) })), {
         height, renderer, video: true,
         // refine with the fitted body and the still camera's view of the room
@@ -404,7 +431,7 @@ async function generate() {
           const auto = refineCut(img, priorAt, { ...VW, extraBg: (w, h) => (vid.motion ? vid.model.roomLike(i, w, h) : vid.still(i, w, h)) });
           if (!auto) return null;
           vid.cuts[i].auto = auto;
-          vid.segs[i] = segment(img, { rect: { ...DEFAULT_RECT }, ...VW, cache: vid.cuts[i] });
+          vid.segs[i] = segment(img, { ...frameEdits(i), ...VW, cache: vid.cuts[i] }); // the user's strokes stay on top
           return vid.segs[i];
         },
       }, status);

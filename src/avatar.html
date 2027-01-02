@@ -46,7 +46,8 @@
       <div class="acts"><button id="vpick">Choose video</button></div>
       <input type="file" accept="video/*" id="vfile">
     </div>
-    <div id="frames" aria-label="Frames used"></div>
+    <div id="frames" aria-label="Frames: click one to edit its cut-out"></div>
+    <p class="vnote">Click a frame to fix its cut-out or leave it out.</p>
     <details id="vtips" open>
       <summary>How to record the video</summary>
       <ul>
@@ -92,6 +93,7 @@
 <div id="editor" hidden role="dialog" aria-modal="true" aria-labelledby="ed-title">
   <div class="ed-bar">
     <strong id="ed-title">Cut-out</strong>
+    <span id="ed-frame" class="seg" hidden><button id="ed-prev" title="Previous frame (,)">◀</button><label class="ed-use" title="Leave unticked to keep this frame out of the model"><input id="ed-use" type="checkbox" checked> Use this frame</label><button id="ed-next" title="Next frame (.)">▶</button></span>
     <div class="seg" role="group" aria-label="Tool">
       <button data-tool="box" class="on">Box</button><button data-tool="keep">Keep brush</button><button data-tool="remove">Remove brush</button>
     </div>
