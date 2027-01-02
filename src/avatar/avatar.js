@@ -96,7 +96,7 @@ $('frames').addEventListener('click', (e) => { const b = e.target.closest('[data
 // ------------------------------------------------------------------ input mode, video
 let mode = 'photos';
 const vid = { frames: [], segs: [], cuts: [], skip: [], views: null, still: null, busy: false, name: '' };
-const VW = { workH: 450, paintH: 900 }; // cut-out sizes for video frames
+const VW = { workH: 450, paintH: 1920 }; // cut-out sizes for video frames (painted at full frame size)
 $('modes').addEventListener('click', (e) => {
   const b = e.target.closest('[data-mode]'); if (!b || vid.busy) return;
   mode = b.dataset.mode;

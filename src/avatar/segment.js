@@ -19,7 +19,7 @@
 export const DEFAULT_RECT = { x0: 0.08, y0: 0.005, x1: 0.92, y1: 0.995 };
 const K = 5;
 
-export function segment(img, { rect = DEFAULT_RECT, strokes = [], workH = 600, paintH = 1200, cache = {} } = {}) {
+export function segment(img, { rect = DEFAULT_RECT, strokes = [], workH = 600, paintH = 2400, cache = {} } = {}) {
   const key = JSON.stringify(rect) + workH + '/' + paintH;
   if (cache.img !== img || cache.key !== key) Object.assign(cache, { img, key, auto: upscale(autoCut(img, rect, workH), img, paintH) });
   const { w, h, k } = cache.auto, m = cache.auto.mask.slice(), N = w * h;
@@ -59,7 +59,7 @@ function upscale(a, img, paintH) {
 // automatic result at paint resolution (brush strokes still go on top), or null for
 // photos with real transparency. extraBg(w, h), if given, marks more pixels as
 // certainly background (used for video, where the still camera shows the room).
-export function refineCut(img, priorAt, { workH = 600, paintH = 1200, extraBg = null } = {}) {
+export function refineCut(img, priorAt, { workH = 600, paintH = 2400, extraBg = null } = {}) {
   const k = Math.min(1, workH / img.height);
   const w = Math.max(8, Math.round(img.width * k)), h = Math.max(8, Math.round(img.height * k));
   const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
@@ -167,49 +167,63 @@ function trimap(w, h, rect) {
   return T;
 }
 // Brush strokes, in order, later ones on top: 1 = keep, 3 = remove, 0 = untouched.
+// A plain stroke paints every pixel under the brush. A smart stroke splits each dab
+// of the brush into two colour groups (the colour under the brush centre, and the
+// most different colour under the brush) and paints only the centre's group, grown
+// from the centre: the cut lands in the middle of the colour edge, where the eye sees
+// it, however soft the edge is. A dab over one colour only paints all of it.
 function paint(w, h, strokes, pix) {
   const T = new Uint8Array(w * h);
+  const d2c = (p, c) => (pix[p * 4] - c[0]) ** 2 + (pix[p * 4 + 1] - c[1]) ** 2 + (pix[p * 4 + 2] - c[2]) ** 2;
   for (const s of strokes) {
     const val = s.mode === 'keep' ? 1 : 3, r = Math.max(1, s.r * h);
     const pts = s.pts.map(([x, y]) => [x * w, y * h]);
-    const smart = s.smart && pix, cover = smart ? new Uint8Array(w * h) : T, cv = smart ? 1 : val;
-    const seeds = [];
-    const TOL = 34 * 34, EDGE = 24 * 24;
+    const smart = s.smart && pix;
+    const same = smart ? new Uint8Array(w * h) : null, seeds = [];
     const dot = (cx, cy) => {
-      // seeds: pixels near the brush centre with the centre pixel's colour
-      const c0 = smart ? Math.min(h - 1, Math.max(0, Math.round(cy))) * w + Math.min(w - 1, Math.max(0, Math.round(cx))) : 0;
-      for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(h - 1, Math.ceil(cy + r)); y++)
-        for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(w - 1, Math.ceil(cx + r)); x++) {
-          const d2 = (x - cx) ** 2 + (y - cy) ** 2;
-          if (d2 > r * r) continue;
-          const p = y * w + x; cover[p] = cv;
-          if (smart && d2 <= Math.max(1, (r * 0.2) ** 2) && (pix[p * 4] - pix[c0 * 4]) ** 2 + (pix[p * 4 + 1] - pix[c0 * 4 + 1]) ** 2 + (pix[p * 4 + 2] - pix[c0 * 4 + 2]) ** 2 <= TOL) seeds.push(p, c0);
-        }
+      const X0 = Math.max(0, Math.floor(cx - r)), X1 = Math.min(w - 1, Math.ceil(cx + r)), Y0 = Math.max(0, Math.floor(cy - r)), Y1 = Math.min(h - 1, Math.ceil(cy + r));
+      const idx = [];
+      for (let y = Y0; y <= Y1; y++) for (let x = X0; x <= X1; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) idx.push(y * w + x);
+      if (!smart) { for (const p of idx) T[p] = val; return; }
+      if (!idx.length) return;
+      // centre colour: mean of the pixels within 1.5 px of the centre
+      const c0 = [0, 0, 0]; let n0 = 0;
+      for (let y = Math.max(0, Math.round(cy) - 1); y <= Math.min(h - 1, Math.round(cy) + 1); y++)
+        for (let x = Math.max(0, Math.round(cx) - 1); x <= Math.min(w - 1, Math.round(cx) + 1); x++) { const p = y * w + x; c0[0] += pix[p * 4]; c0[1] += pix[p * 4 + 1]; c0[2] += pix[p * 4 + 2]; n0++; }
+      c0[0] /= n0; c0[1] /= n0; c0[2] /= n0;
+      // the other colour: start from the most different pixel, then two-means (the
+      // centre's group keeps its anchor partly at the centre colour)
+      let far = idx[0], fd = -1;
+      for (const p of idx) { const d = d2c(p, c0); if (d > fd) { fd = d; far = p; } }
+      let A = c0.slice(), B = [pix[far * 4], pix[far * 4 + 1], pix[far * 4 + 2]];
+      const uniform = fd < 22 * 22;
+      if (!uniform) for (let it = 0; it < 4; it++) {
+        const sa = [0, 0, 0, 0], sb = [0, 0, 0, 0];
+        for (const p of idx) { const t = d2c(p, A) <= d2c(p, B) ? sa : sb; t[0] += pix[p * 4]; t[1] += pix[p * 4 + 1]; t[2] += pix[p * 4 + 2]; t[3]++; }
+        if (sa[3]) A = [0, 1, 2].map((k) => 0.5 * c0[k] + 0.5 * sa[k] / sa[3]);
+        if (sb[3]) B = [0, 1, 2].map((k) => sb[k] / sb[3]);
+      }
+      const MAX = 90 * 90; // never take a colour far from the centre's, even if the other group is further
+      for (const p of idx) if (uniform || (d2c(p, A) <= d2c(p, B) && d2c(p, A) <= MAX)) same[p] = 1;
+      // seeds: the centre pixels that are in the centre's group
+      const rc = Math.max(1, r * 0.15);
+      for (const p of idx) { const x = p % w, y = (p - x) / w; if ((x - cx) ** 2 + (y - cy) ** 2 <= rc * rc && same[p]) seeds.push(p); }
     };
     for (let i = 0; i < pts.length; i++) {
       const [ax, ay] = pts[i], [bx, by] = pts[Math.min(i + 1, pts.length - 1)];
-      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (r * 0.5)));
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (r * 0.35)));
       for (let j = 0; j <= n; j++) dot(ax + ((bx - ax) * j) / n, ay + ((by - ay) * j) / n);
     }
     if (!smart) continue;
-    // grow from the brush centre's pixels through covered pixels of similar colour,
-    // never across a strong edge; each pixel compares against the colour it grew from
-    const ref = new Float32Array(w * h * 3), seen = new Uint8Array(w * h), q = [];
-    const col = (p) => [pix[p * 4], pix[p * 4 + 1], pix[p * 4 + 2]];
-    for (let i = 0; i < seeds.length; i += 2) { const p = seeds[i]; if (!seen[p]) { seen[p] = 1; q.push(p); ref.set(col(seeds[i + 1]), p * 3); } }
+    // grow from the centre pixels through the centre's colour group (4-connected)
+    const seen = new Uint8Array(w * h), q = [];
+    for (const p of seeds) if (!seen[p]) { seen[p] = 1; q.push(p); }
     for (let k = 0; k < q.length; k++) {
-      const p = q[k], x = p % w, y = (p - x) / w; T[p] = val;
-      const r0 = ref[p * 3], g0 = ref[p * 3 + 1], b0 = ref[p * 3 + 2];
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
-        const u = Y * w + X; if (seen[u] || !cover[u]) continue;
-        const a = pix[u * 4], b = pix[u * 4 + 1], c = pix[u * 4 + 2];
-        const dr = (a - r0) ** 2 + (b - g0) ** 2 + (c - b0) ** 2, de = (a - pix[p * 4]) ** 2 + (b - pix[p * 4 + 1]) ** 2 + (c - pix[p * 4 + 2]) ** 2;
-        if (dr > TOL || de > EDGE) continue;
-        seen[u] = 1; q.push(u);
-        // drift very slowly toward local colour (so shading along a limb is followed)
-        ref[u * 3] = r0 * 0.98 + a * 0.02; ref[u * 3 + 1] = g0 * 0.98 + b * 0.02; ref[u * 3 + 2] = b0 * 0.98 + c * 0.02;
-      }
+      const p = q[k], x = p % w; T[p] = val;
+      if (x > 0 && same[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; q.push(p - 1); }
+      if (x < w - 1 && same[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; q.push(p + 1); }
+      if (p >= w && same[p - w] && !seen[p - w]) { seen[p - w] = 1; q.push(p - w); }
+      if (p < w * (h - 1) && same[p + w] && !seen[p + w]) { seen[p + w] = 1; q.push(p + w); }
     }
   }
   return T;
