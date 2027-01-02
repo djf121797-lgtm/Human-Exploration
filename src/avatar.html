@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:">
+<title>Human Exploration: person from photos</title>
+<link rel="stylesheet" href="avatar/avatar.css">
+<script type="importmap">
+{ "imports": {
+  "three": "../node_modules/three/build/three.module.js",
+  "three/addons/": "../node_modules/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<aside id="side">
+  <a id="back" href="index.html">← Back to the game</a>
+  <h1>Person from photos</h1>
+  <p class="lede">Use four photos, or a video of the person turning around. Everything runs on this computer; nothing is uploaded.</p>
+
+  <div id="modes" role="tablist" aria-label="Input">
+    <button role="tab" data-mode="photos" class="on" aria-selected="true">Four photos</button><button role="tab" data-mode="video" aria-selected="false">Video</button>
+  </div>
+
+  <div id="photo-mode">
+  <div id="slots"></div>
+
+  <details id="tips">
+    <summary>How to take the photos</summary>
+    <ul>
+      <li>Whole body in every photo, head to feet, standing in the same pose.</li>
+      <li>Arms held a little away from the body (an A-pose), feet slightly apart.</li>
+      <li>Any background works, but the less cluttered it is, the less fixing the cut-out needs. Photos with a transparent background are used as they are.</li>
+      <li>Check every cut-out with <b>Edit cut-out</b>: draw a box around the person, then brush over anything it got wrong.</li>
+      <li>Camera at chest height and several metres away, zoomed in, so the views are not distorted.</li>
+      <li><b>Left side</b> is the person's left side (they face your left); <b>right side</b> is their right side.</li>
+    </ul>
+  </details>
+  </div>
+
+  <div id="video-mode" hidden>
+    <div class="slot vslot" id="vslot">
+      <canvas id="vcv" hidden></canvas>
+      <span class="lbl">Video</span>
+      <span class="hint" id="vhint">A slow, full turn on the spot<br>Drop a video or choose one</span>
+      <div class="acts"><button id="vpick">Choose video</button></div>
+      <input type="file" accept="video/*" id="vfile">
+    </div>
+    <div id="frames" aria-label="Frames: click one to edit its cut-out"></div>
+    <p class="vnote">Click a frame to fix its cut-out or leave it out.</p>
+    <details id="vtips" open>
+      <summary>How to record the video</summary>
+      <ul>
+        <li>Prop the phone up (tripod, shelf, books) about 2–3 m away at waist height. Don't hold it: the camera must not move.</li>
+        <li>Film in portrait (phone upright), whole body in frame the whole time, head to feet, filling most of the height.</li>
+        <li>Stand in front of a plain wall in a colour unlike your skin (grey, blue or green work well), with no bright lamp or window behind you.</li>
+        <li><b>Start facing the camera</b>, then turn slowly on the spot through a full circle, taking 20–30 seconds.</li>
+        <li>Hold an A-pose: arms 30–40° out from your sides and feet shoulder-width apart, so there's a clear gap under each arm and between your legs. Turn in small shuffling steps rather than pivoting on one foot.</li>
+        <li>Keep your head facing the same way as your body the whole time: look straight ahead, not at the phone.</li>
+        <li>Even lighting from the front (a lamp behind the phone, or a window facing you). Small wobbles are fine; frames that don't fit the others are left out automatically.</li>
+        <li>If the app can't read the file, save it as MP4 (H.264), for example with the camera's "Most compatible" setting.</li>
+      </ul>
+    </details>
+  </div>
+
+  <h3>Settings</h3>
+  <label class="row">Height <span><input id="height" type="number" min="100" max="230" value="175"> cm</span></label>
+  <label class="check"><input id="consent" type="checkbox"> The person in these photos agrees to being made into a 3D model.</label>
+
+  <button id="go" class="primary" disabled>Generate model</button>
+  <p id="status" role="status"></p>
+
+  <h3>Export</h3>
+  <div class="btns">
+    <button data-ex="glb" disabled>GLB</button>
+    <button data-ex="obj" disabled>OBJ</button>
+    <button data-ex="fbx" disabled>FBX</button>
+  </div>
+  <p class="note">OBJ and FBX save the texture as a separate PNG next to the model. The model shows what the photos show: surfaces the cameras cannot see (inside the ears, under the chin, between the legs) are filled in from the nearest view.</p>
+</aside>
+
+<main id="view">
+  <canvas id="c"></canvas>
+  <div id="empty">Your model appears here. Drag to rotate, scroll to zoom, right-drag to pan.</div>
+  <div id="tools" hidden>
+    <button data-cam="front">Front</button><button data-cam="back">Back</button><button data-cam="left">Left</button><button data-cam="right">Right</button>
+    <span class="sep"></span>
+    <button id="shade">Photo colours</button><button id="parts" title="Colour each body part">Parts</button><button id="wire">Wireframe</button>
+  </div>
+  <div id="stats"></div>
+</main>
+
+<div id="editor" hidden role="dialog" aria-modal="true" aria-labelledby="ed-title">
+  <div class="ed-bar">
+    <strong id="ed-title">Cut-out</strong>
+    <span id="ed-frame" class="seg" hidden><button id="ed-prev" title="Previous frame (,)">◀</button><label class="ed-use" title="Leave unticked to keep this frame out of the model"><input id="ed-use" type="checkbox" checked> Use this frame</label><button id="ed-next" title="Next frame (.)">▶</button></span>
+    <div class="seg" role="group" aria-label="Tool">
+      <button data-tool="box" class="on">Box</button><button data-tool="keep">Keep brush</button><button data-tool="remove">Remove brush</button>
+    </div>
+    <div class="seg" role="group" aria-label="Brush type" title="Smart: paints only what matches the colour under the brush centre. Plain: paints every pixel under the brush. (shortcut: E)"><button data-brush="smart" class="on">Smart</button><button data-brush="plain">Plain</button></div>
+    <label class="ed-size">Brush size <input id="ed-size" type="range" min="4" max="90" value="22"></label>
+    <div class="seg" role="group" aria-label="Zoom">
+      <button id="ed-zout" aria-label="Zoom out">−</button><button id="ed-fit">Fit</button><button id="ed-zin" aria-label="Zoom in">+</button>
+    </div>
+    <span id="ed-zoom">100%</span>
+    <button id="ed-undo">Undo</button>
+    <button id="ed-reset">Reset</button>
+    <span id="ed-status" role="status"></span>
+    <button id="ed-done" class="done">Done</button>
+  </div>
+  <div class="ed-stage"><canvas id="ed-cv"></canvas></div>
+  <p class="ed-help"><b>Box:</b> drag a rectangle around the person; everything outside it is background. <b>Keep brush:</b> paint over parts of the person that were cut off. <b>Remove brush:</b> paint over background that was kept. <b>Smart / Plain</b> (E): a smart stroke only paints what matches the colour under the brush centre, so you can use a big brush right along the body's edge; a plain stroke paints every pixel under the brush (dashed outline = smart, solid = plain). The darkened area is what the app treats as background. <b>Zoom:</b> scroll (or + / −, 0 to fit). <b>Pan:</b> right-drag, middle-drag, or hold Space and drag.</p>
+</div>
+
+<script type="module" src="avatar/avatar.js"></script>
+</body>
+</html>

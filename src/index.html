@@ -14,6 +14,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="loading">Loading the body…</div>
 
 <div id="hud" hidden>
   <section id="loc">
@@ -39,12 +40,18 @@
   <aside id="panel">
     <h1>Human Exploration</h1>
     <p id="mapmsg">Pick an opening to enter the body.</p>
+    <h3>Body</h3>
+    <div id="sex" class="btns"><button data-sex="male">Male</button><button data-sex="female">Female</button></div>
+    <h3>Layers</h3>
+    <div id="layers" class="btns"></div>
     <h3>Enter through</h3>
     <div id="entries" class="btns"></div>
     <h3>Landmarks found <span id="lmcount"></span></h3>
     <div id="lms" class="btns"></div>
     <button id="resume" class="primary" hidden>Dive back in</button>
-    <p class="note">Drag to rotate, scroll to zoom. Organs are placed where they sit in a real adult; shapes are simplified.</p>
+    <h3>Make a 3D person</h3>
+    <p><a id="avatarlink" href="avatar.html">Build a textured 3D model of someone from four photos →</a></p>
+    <p class="note">Drag to rotate, scroll to zoom. Body models: BodyParts3D, © The Database Center for Life Science, CC BY 4.0. Lungs, the full liver, thyroid and female organs are simplified shapes; the female body is reshaped from the male model.</p>
   </aside>
 </div>
 
