@@ -173,7 +173,7 @@ function drawVideo(views = null) {
 }
 
 // ------------------------------------------------------------------ cut-out editor
-const ed = { view: null, tool: 'box', drag: null, pan: null, hover: null, space: false, zoom: 1, px: 0, py: 0, lastFocus: null };
+const ed = { view: null, tool: 'box', smart: true, drag: null, pan: null, hover: null, space: false, zoom: 1, px: 0, py: 0, lastFocus: null };
 const edCv = $('ed-cv');
 const MAX_ZOOM = 16;
 function openEditor(view) {
@@ -242,8 +242,10 @@ function drawEditor() {
   }
   if (ed.hover && ed.tool !== 'box' && !ed.pan && !ed.space) { // brush outline
     const rad = +$('ed-size').value / 2;
+    g.setLineDash(ed.smart ? [5, 4] : []);
     g.lineWidth = 1.5; g.strokeStyle = '#000'; g.beginPath(); g.arc(ed.hover[0], ed.hover[1], rad + 1, 0, 7); g.stroke();
     g.strokeStyle = ed.tool === 'keep' ? '#50ff8c' : '#ff506e'; g.beginPath(); g.arc(ed.hover[0], ed.hover[1], rad, 0, 7); g.stroke();
+    g.setLineDash([]);
   }
   $('ed-zoom').textContent = Math.round(ed.zoom * 100) + '%';
   edCv.classList.toggle('brush', ed.tool !== 'box' && !ed.space && !ed.pan);
@@ -266,7 +268,7 @@ edCv.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const p = frac(e);
   if (ed.tool === 'box') ed.drag = { start: p, rect: { x0: p[0], y0: p[1], x1: p[0], y1: p[1] } };
-  else ed.drag = { stroke: { mode: ed.tool, r: +$('ed-size').value / 2 / layout().h, pts: [p], smart: $('ed-smart').checked } };
+  else ed.drag = { stroke: { mode: ed.tool, r: +$('ed-size').value / 2 / layout().h, pts: [p], smart: ed.smart } };
   drawEditor();
 });
 edCv.addEventListener('pointermove', (e) => {
@@ -304,6 +306,7 @@ function update() {
 const centre = () => [edCv.clientWidth / 2, edCv.clientHeight / 2];
 $('editor').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.brush) { ed.smart = b.dataset.brush === 'smart'; for (const x of document.querySelectorAll('[data-brush]')) x.classList.toggle('on', x === b); if (ed.tool === 'box') $('editor').querySelector('[data-tool=' + 'keep]').click(); drawEditor(); }
   if (b.dataset.tool) { ed.tool = b.dataset.tool; for (const x of document.querySelectorAll('[data-tool]')) x.classList.toggle('on', x === b); drawEditor(); }
   if (b.id === 'ed-zin') zoomAt(1.5, ...centre());
   if (b.id === 'ed-zout') zoomAt(1 / 1.5, ...centre());
@@ -321,7 +324,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'b') $('editor').querySelector('[data-tool=box]').click();
   if (e.key === 'k') $('editor').querySelector('[data-tool=keep]').click();
   if (e.key === 'r') $('editor').querySelector('[data-tool=remove]').click();
-  if (e.key === 'e') $('ed-smart').click();
+  if (e.key === 'e') $('editor').querySelector(`[data-brush=${ed.smart ? 'plain' : 'smart'}]`).click();
   if (e.key === '+' || e.key === '=') zoomAt(1.5, ...(ed.hover || centre()));
   if (e.key === '-' || e.key === '_') zoomAt(1 / 1.5, ...(ed.hover || centre()));
   if (e.key === '0') $('ed-fit').click();
